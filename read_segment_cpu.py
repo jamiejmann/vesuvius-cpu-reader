@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read a Vesuvius Challenge segment with Reader V3 on a CPU-only machine, in one command.
+"""Read a Vesuvius Challenge segment with Reader V3 (or --model argus-v3 / scribblepu) on a CPU-only machine, in one command.
 
     python read_segment_cpu.py <surface-volume.zarr URL or path> [--roi Y0 Y1 X0 X1] [--out out/name]
 
@@ -17,23 +17,42 @@ from __future__ import annotations
 import argparse, hashlib, os, sys, time, urllib.request
 from pathlib import Path
 
-CKPT_URL = "https://huggingface.co/domenicor046/reader-v3/resolve/main/reader-v3.pth"
-CKPT_SHA256 = "ea405417450abd8ace1b8ff79ebce3adb646c5e48ab95da46844d77efe984d8a"
+# Same network and file layout for all three; each has its own file and sha256 (see README, "Other ink models").
+MODELS = {
+    "reader-v3": ("Reader V3 (Domenico Russo, MIT)",
+                  "https://huggingface.co/domenicor046/reader-v3/resolve/main/reader-v3.pth",
+                  "ea405417450abd8ace1b8ff79ebce3adb646c5e48ab95da46844d77efe984d8a"),
+    "argus-v3": ("Argus V3 (ruiconte / Louis De Puyfontaine, MIT; built on Reader V3)",
+                 "https://huggingface.co/ruiconte/argus-v3/resolve/main/argus-v3.pth",
+                 "2d887d2bffaadcefae1507bea269e04e1e79c47a6320cce6071d701b4089bbe3"),
+    "scribblepu": ("ScribblePU / Reader-PU (Domenico Russo, MIT)",
+                   "https://huggingface.co/domenicor046/scribble-pu/resolve/main/reader-pu-deconly-soup50.pth",
+                   "5a966b29ec5ff8eabc23315ac2bffa56525c575537f1b4dc807801ded569130b"),
+}
+CKPT_URL, CKPT_SHA256 = MODELS["reader-v3"][1], MODELS["reader-v3"][2]
 
 
-def fetch_checkpoint(dest: Path) -> Path:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if not dest.exists():
-        print(f"downloading Reader V3 checkpoint -> {dest}", flush=True)
-        tmp = dest.with_suffix(".part")
-        urllib.request.urlretrieve(CKPT_URL, tmp)
-        tmp.replace(dest)
+def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
-    with open(dest, "rb") as f:
+    with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
-    if h.hexdigest() != CKPT_SHA256:
-        sys.exit(f"checkpoint sha256 mismatch for {dest}; delete it and retry")
+    return h.hexdigest()
+
+
+def fetch_checkpoint(dest: Path, model: str = "reader-v3") -> Path:
+    label, url, sha = MODELS[model]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not dest.exists():
+        print(f"downloading {label} -> {dest}", flush=True)
+        tmp = dest.with_name(dest.name + ".part")
+        urllib.request.urlretrieve(url, tmp)
+        if sha256_of(tmp) != sha:
+            tmp.unlink(missing_ok=True)
+            sys.exit(f"downloaded {label} checkpoint failed its sha256 check; please retry")
+        tmp.replace(dest)
+    elif sha256_of(dest) != sha:
+        sys.exit(f"{dest} is not the {label} checkpoint (sha256 mismatch). Delete it, or pass --checkpoint with another path")
     return dest
 
 
@@ -79,7 +98,10 @@ def main() -> int:
     ap.add_argument("--bf16", action="store_true",
                     help="EXPERIMENTAL: bfloat16 autocast on CPU (~1.7x faster on CPUs with AMX/AVX512-BF16; "
                          "small output differences, see README). villa only autocasts on CUDA, so this patches that one call.")
-    ap.add_argument("--checkpoint", default=str(Path.home() / ".cache" / "reader-v3" / "reader-v3.pth"))
+    ap.add_argument("--model", choices=tuple(MODELS), default="reader-v3",
+                    help="ink model (default reader-v3); others download on demand into their own file")
+    ap.add_argument("--checkpoint", default=None,
+                    help="checkpoint path (default: ~/.cache/reader-v3/<model file>, i.e. reader-v3.pth for Reader V3)")
     ap.add_argument("--villa", default=os.environ.get("VILLA_DIR"), help="path to a villa checkout (adds villa/vesuvius/src to sys.path)")
     a = ap.parse_args()
 
@@ -97,7 +119,14 @@ def main() -> int:
         # villa's flat loop uses `torch.autocast("cuda") if cuda else nullcontext()`; give CPU a bf16 autocast instead.
         infer.nullcontext = lambda: torch.autocast("cpu", dtype=torch.bfloat16)
 
-    ckpt = fetch_checkpoint(Path(a.checkpoint))
+    ckpt_path = Path(a.checkpoint) if a.checkpoint else \
+        Path.home() / ".cache" / "reader-v3" / MODELS[a.model][1].rsplit("/", 1)[1]
+    ckpt = fetch_checkpoint(ckpt_path, a.model)
+    if a.model == "argus-v3" and sha256_of(ckpt) == MODELS["argus-v3"][2]:
+        # Argus V3 was fine-tuned on 256 px tiles (its card; ink-sdk runs it the same way), but its file stores 384.
+        import dataclasses
+        _orig = infer.configure_model
+        infer.configure_model = lambda args: dataclasses.replace(_orig(args), patch_size=256)
     out = Path(a.out); out.parent.mkdir(parents=True, exist_ok=True)
     argv = [a.surface_volume, str(ckpt), str(out.with_suffix(".tif")), "--device", "cpu",
             "--overlap", str(a.overlap), "--blend-mode", "hann", "--direction", a.direction,
@@ -105,7 +134,7 @@ def main() -> int:
     if a.roi:
         argv += ["--roi", *map(str, a.roi)]
     print(f"backend: {backend}; torch {torch.__version__}, {torch.get_num_threads()} threads, "
-          f"batch {a.batch_size}, compile={a.compile}, bf16={a.bf16}", flush=True)
+          f"batch {a.batch_size}, compile={a.compile}, bf16={a.bf16}; model: {MODELS[a.model][0]}", flush=True)
     t0 = time.time()
     infer.main(argv)
     secs = time.time() - t0

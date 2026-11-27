@@ -71,9 +71,29 @@ inference only; everything else in villa should use the real `vc_reader`.
 - A local copy without pyramid levels makes the occupancy scan read the full-resolution array; keep the published pyramid or
   use `--roi`.
 
+## Other ink models (optional)
+Reader V3 stays the default. Two related models use the same network and file layout, so this script and the Windows app
+can run them unchanged. Each one downloads on demand into its own file and is checked against its own sha256:
+
+| `--model` | Model | By | License | Download |
+|---|---|---|---|---|
+| `reader-v3` (default) | Reader V3 | Domenico Russo | MIT | 138 MB |
+| `argus-v3` | [Argus V3](https://huggingface.co/ruiconte/argus-v3): average of 4 Reader V3 fine-tunes on native 8–9 µm scans | ruiconte (Louis De Puyfontaine) | MIT | 273 MB |
+| `scribblepu` | [ScribblePU / Reader-PU](https://huggingface.co/domenicor046/scribble-pu) (`reader-pu-deconly-soup50.pth`): Reader V3 retuned from thin hand-drawn lines | Domenico Russo | MIT | 273 MB |
+
+```bash
+python read_segment_cpu.py <surface-volume.zarr> --roi 2200 2584 2200 2968 --out out/w058_argus --model argus-v3 --villa villa
+```
+On the app's 384 × 768 px self-test area of PHerc1447 w058 (4 CPU threads): Reader V3 about 16 s, Argus V3 about 11 s
+(it runs on the 256 px tiles it was fine-tuned on), ScribblePU about 16 s. The quality claims
+belong to each model's authors (see their pages); this repo only makes them easy to try side by side on a CPU.
+
 ## Credits
 - **Reader V3** by **Domenico Russo** (@klavis223) — model, checkpoint (MIT) and evaluation:
   github.com/DomRusso2/reader-v3, huggingface.co/domenicor046/reader-v3.
+- **Argus V3** by **ruiconte (Louis De Puyfontaine)** (MIT), built on Reader V3: huggingface.co/ruiconte/argus-v3,
+  github.com/ruiconte/ink-swarm.
+- **ScribblePU / Reader-PU** by **Domenico Russo** (MIT): huggingface.co/domenicor046/scribble-pu, github.com/DomRusso2/scribble-pu.
 - **villa** by the Vesuvius Challenge team and contributors — the inference code this script calls (github.com/ScrollPrize/villa).
 - **Ahggggg** — Windows reports and PRs (#2533 native vc_reader build on Windows, #2419 render hang on exit, #2420 Intel XPU)
   that showed where CPU and non-NVIDIA users get stuck. This repo complements that work rather than replacing it.
