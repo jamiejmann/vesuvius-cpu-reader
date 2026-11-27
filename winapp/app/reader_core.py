@@ -5,7 +5,8 @@ Runs in its own process so the window stays responsive and "Stop" can simply end
 It prints one JSON object per line, prefixed with "@@ ", which the app turns into the
 progress bar and status text. Anything else it prints is ordinary log text.
 
-    python reader_core.py run   <surface-volume> --out <prefix> [--roi Y0 Y1 X0 X1] [...]
+    python reader_core.py run   <surface-volume> --out <prefix> [--roi Y0 Y1 X0 X1] [--model argus-v3] [...]
+    python reader_core.py models                                       (list the ink models and credits)
     python reader_core.py preview <surface-volume> --out preview.png   (fast low-res look)
     python reader_core.py selftest                                     (tiny end-to-end check)
 
@@ -17,8 +18,54 @@ import argparse, hashlib, json, os, sys, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CKPT_URL = "https://huggingface.co/domenicor046/reader-v3/resolve/main/reader-v3.pth"
-CKPT_SHA256 = "ea405417450abd8ace1b8ff79ebce3adb646c5e48ab95da46844d77efe984d8a"
+
+# The ink models the app can use. All three are the same kind of network (villa's ink_9um "3D stem + 2D U-Net",
+# 17 layers of a ~9 um surface volume), so villa's own inference code runs every one of them unchanged; it reads the
+# tile size and normalisation stored inside each checkpoint. Each is downloaded on demand into its own file and
+# checked against its own sha256, so one model never replaces another.
+MODELS: dict[str, dict] = {
+    "reader-v3": {
+        "label": "Reader V3",
+        "file": "reader-v3.pth",
+        "url": "https://huggingface.co/domenicor046/reader-v3/resolve/main/reader-v3.pth",
+        "sha256": "ea405417450abd8ace1b8ff79ebce3adb646c5e48ab95da46844d77efe984d8a",
+        "size_mb": 140,
+        "tile": 384,
+        "credit": "Reader V3 by Domenico Russo (MIT), built on the Vesuvius Challenge team's ink_9um network.",
+        "about": "The default. The 9 um ink model used in many First Letters submissions.",
+        "page": "https://huggingface.co/domenicor046/reader-v3",
+    },
+    "argus-v3": {
+        "label": "Argus V3",
+        "file": "argus-v3.pth",
+        "url": "https://huggingface.co/ruiconte/argus-v3/resolve/main/argus-v3.pth",
+        "sha256": "2d887d2bffaadcefae1507bea269e04e1e79c47a6320cce6071d701b4089bbe3",
+        "size_mb": 273,
+        "tile": 256,
+        "credit": "Argus V3 by ruiconte (Louis De Puyfontaine) (MIT): an average of four fine-tunes of Domenico Russo's "
+                  "Reader V3, on the Vesuvius Challenge team's ink_9um network.",
+        "about": "Reader V3 tuned on native 8-9 um scans. Its authors report a little less false ink on scrolls it "
+                 "never saw.",
+        "page": "https://huggingface.co/ruiconte/argus-v3",
+    },
+    "scribblepu": {
+        "label": "ScribblePU (Reader-PU)",
+        "file": "reader-pu-deconly-soup50.pth",
+        "url": "https://huggingface.co/domenicor046/scribble-pu/resolve/main/reader-pu-deconly-soup50.pth",
+        "sha256": "5a966b29ec5ff8eabc23315ac2bffa56525c575537f1b4dc807801ded569130b",
+        "size_mb": 273,
+        "tile": 384,
+        "credit": "ScribblePU / Reader-PU by Domenico Russo (MIT): Reader V3 retuned from thin hand-drawn lines "
+                  "(the balanced 'deconly-soup50' checkpoint), on the Vesuvius Challenge team's ink_9um network.",
+        "about": "A sharper second look: its author reports thinner strokes and clearer gaps between letters in "
+                 "crowded rows.",
+        "page": "https://huggingface.co/domenicor046/scribble-pu",
+    },
+}
+DEFAULT_MODEL = "reader-v3"
+# Kept for anything that still imports the old names (always Reader V3).
+CKPT_URL = MODELS[DEFAULT_MODEL]["url"]
+CKPT_SHA256 = MODELS[DEFAULT_MODEL]["sha256"]
 SELFTEST_VOLUME = ("s3://vesuvius-challenge-open-data/PHerc1447/segments/20260928183143-w058/"
                    "surface-volumes/8.64um-1.2m-116keV-volume-20250521151220.zarr")
 SELFTEST_ROI = (2200, 2584, 2200, 2968)  # 384 x 768 px, a few patches, inside written area
@@ -62,14 +109,29 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def fetch_checkpoint(dest: Path | None = None) -> Path:
-    dest = dest or data_dir() / "reader-v3.pth"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists() and sha256_of(dest) == CKPT_SHA256:
-        return dest
-    emit(stage="download", msg="Downloading the Reader V3 model (about 140 MB, first time only)...", frac=0.0)
-    tmp = dest.with_suffix(".part")
-    req = urllib.request.Request(CKPT_URL, headers={"User-Agent": "vesuvius-reader"})
+def model_info(model: str = DEFAULT_MODEL) -> dict:
+    if model not in MODELS:
+        raise ValueError(f"Unknown model '{model}'. Choose one of: {', '.join(MODELS)}")
+    return MODELS[model]
+
+
+def model_path(model: str = DEFAULT_MODEL) -> Path:
+    return data_dir() / model_info(model)["file"]
+
+
+def model_ready(model: str = DEFAULT_MODEL) -> bool:
+    return model_path(model).exists()
+
+
+def models_summary() -> list[dict]:
+    return [{"id": k, "default": k == DEFAULT_MODEL, "ready": model_ready(k),
+             **{f: v[f] for f in ("label", "size_mb", "tile", "credit", "about", "page")}} for k, v in MODELS.items()]
+
+
+def _download(url: str, sha: str, dest: Path, label: str, size_mb: int) -> None:
+    emit(stage="download", msg=f"Downloading the {label} model (about {size_mb} MB, first time only)...", frac=0.0)
+    tmp = dest.with_name(dest.name + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "vesuvius-reader"})
     with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         got, last = 0, 0.0
@@ -80,11 +142,37 @@ def fetch_checkpoint(dest: Path | None = None) -> Path:
             f.write(buf); got += len(buf)
             if total and time.time() - last > 0.5:
                 last = time.time()
-                emit(stage="download", msg=f"Downloading the model: {got/1e6:.0f} of {total/1e6:.0f} MB", frac=got / total)
-    if sha256_of(tmp) != CKPT_SHA256:
+                emit(stage="download", msg=f"Downloading the {label} model: {got/1e6:.0f} of {total/1e6:.0f} MB",
+                     frac=got / total)
+    if sha256_of(tmp) != sha:
         tmp.unlink(missing_ok=True)
         raise RuntimeError("The downloaded model file looks damaged (checksum mismatch). Please try again.")
     tmp.replace(dest)
+
+
+def fetch_checkpoint(dest: Path | None = None, model: str = DEFAULT_MODEL) -> Path:
+    """Return a checkpoint file for `model`, downloading it on demand.
+
+    - No `dest`: the model's own file in the app folder (reader-v3.pth for Reader V3, as before). It is checked
+      against that model's sha256 and downloaded again only if missing or damaged.
+    - A `dest` that already exists (e.g. --checkpoint my_model.pth) is used as it is and never overwritten.
+      (Before: a file that wasn't Reader V3 was silently replaced with Reader V3.)
+    - A `dest` that doesn't exist yet: the chosen model is downloaded into it.
+    """
+    m = model_info(model)
+    if dest is not None and Path(dest).exists():
+        dest = Path(dest)
+        sha = sha256_of(dest)
+        if sha != m["sha256"]:
+            known = next((v["label"] for v in MODELS.values() if v["sha256"] == sha), None)
+            what = f"it is the {known} checkpoint" if known else "not one of the app's checked models"
+            emit(stage="note", msg=f"Using your own checkpoint {dest.name} as it is ({what}).")
+        return dest
+    dest = Path(dest) if dest is not None else model_path(model)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() and sha256_of(dest) == m["sha256"]:
+        return dest
+    _download(m["url"], m["sha256"], dest, m["label"], m["size_mb"])
     return dest
 
 
@@ -229,8 +317,24 @@ class _Progress:
                      msg=f"Reading the scroll: {done} of {self.total or '?'} patches")
 
 
+def _use_model_tile(infer, model: str, ckpt: Path) -> None:
+    """Run each checked model at the tile size its authors used (Argus V3: 256 px; ink-sdk does the same).
+
+    villa takes the tile size from the checkpoint's stored crop size (384 px for all three files), so this only
+    changes anything for a model whose table entry says otherwise. Reader V3 is never touched."""
+    tile = model_info(model).get("tile")
+    if model == DEFAULT_MODEL or not tile or sha256_of(ckpt) != model_info(model)["sha256"]:
+        return
+    import dataclasses
+    orig = infer.configure_model
+    def configure_model(args):
+        cm = orig(args)
+        return cm if cm.patch_size == tile else dataclasses.replace(cm, patch_size=int(tile))
+    infer.configure_model = configure_model
+
+
 def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0, batch=0,
-        overlap=0.5, loader_threads=4, checkpoint: Path | None = None) -> list[Path]:
+        overlap=0.5, loader_threads=4, checkpoint: Path | None = None, model: str = DEFAULT_MODEL) -> list[Path]:
     setup_paths()
     info = cpu_info()
     threads = threads or auto_threads(info)
@@ -243,7 +347,8 @@ def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0,
         raise RuntimeError("vc_reader is missing from this install") from e
     from vesuvius.ink_detection.inference import infer
 
-    ckpt = fetch_checkpoint(checkpoint)
+    ckpt = fetch_checkpoint(checkpoint, model)
+    _use_model_tile(infer, model, ckpt)
     out_prefix.parent.mkdir(parents=True, exist_ok=True)
 
     phases = ["forward", "reverse"] if direction == "both" else [direction]
@@ -274,7 +379,8 @@ def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0,
         argv += ["--num-workers", "0", "--loader-threads", str(loader_threads)]
     if roi:
         argv += ["--roi", *map(str, roi)]
-    emit(stage="start", msg=f"Using {threads} CPU threads, batch {batch}", threads=threads, batch=batch,
+    emit(stage="start", msg=f"Using {threads} CPU threads, batch {batch}, model {model_info(model)['label']}",
+         threads=threads, batch=batch, model=model, model_label=model_info(model)["label"],
          torch=torch.__version__, backend="lite" if getattr(vc_reader, "LITE", False) else "native", cpu=info)
     t0 = time.time()
     infer.main(argv)
@@ -290,6 +396,7 @@ def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0,
             pngs.append(png)
     scan = scan_crop_png(volume, roi, out_prefix.with_name(out_prefix.name + "_scan_layer.png"), tifs[0]) if pngs else None
     emit(stage="done", msg=f"Done in {secs/60:.1f} minutes", seconds=secs, images=[str(p) for p in pngs],
+         model=model, model_label=model_info(model)["label"],
          scan=str(scan) if scan else None,
          tifs=[str(t) for t in tifs if t.exists()])
     return pngs
@@ -333,17 +440,20 @@ def main(argv=None) -> int:
     r.add_argument("--overlap", type=float, default=0.5)
     r.add_argument("--loader-threads", type=int, default=4)
     r.add_argument("--checkpoint")
+    r.add_argument("--model", choices=tuple(MODELS), default=DEFAULT_MODEL,
+                   help="which ink model to use (downloaded on demand; default reader-v3)")
     p = sub.add_parser("preview")
     p.add_argument("volume")
     p.add_argument("--out", required=True)
     s = sub.add_parser("selftest")
     s.add_argument("--out", default=str(data_dir() / "selftest" / "selftest"))
     sub.add_parser("info")
+    sub.add_parser("models")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "run":
             run(a.volume, Path(a.out), a.roi, a.direction, a.threads, a.batch_size, a.overlap,
-                a.loader_threads, Path(a.checkpoint) if a.checkpoint else None)
+                a.loader_threads, Path(a.checkpoint) if a.checkpoint else None, a.model)
         elif a.cmd == "preview":
             setup_paths()
             meta = segment_preview(a.volume, Path(a.out))
@@ -360,6 +470,8 @@ def main(argv=None) -> int:
             emit(stage="selftest", ok=bool(ok), shape=list(t.shape), identical_frac=same, max_diff=maxdiff,
                  images=[str(x) for x in pngs])
             return 0 if ok else 1
+        elif a.cmd == "models":
+            emit(stage="models", models=models_summary(), data_dir=str(data_dir()))
         elif a.cmd == "info":
             info = cpu_info()
             emit(stage="info", cpu=info, threads=auto_threads(info), batch=auto_batch(info), data_dir=str(data_dir()))

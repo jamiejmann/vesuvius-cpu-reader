@@ -77,6 +77,11 @@
   <section>
     <h2><span class="step">3</span>Read the ink</h2>
     <div class="row">
+      <label for="model">Ink model&nbsp;</label>
+      <select id="model" style="width:auto"><option value="reader-v3">Reader V3 (default)</option></select>
+    </div>
+    <p class="muted" id="modelNote">Reader V3 by Domenico Russo (MIT), built on the Vesuvius Challenge team's ink_9um network.</p>
+    <div class="row">
       <label for="dir">Layer order&nbsp;</label>
       <select id="dir" style="width:auto">
         <option value="forward">Normal</option>
@@ -107,12 +112,13 @@
 </div>
 </main>
 <footer>
-  Model: Reader V3 by Domenico Russo (MIT). Inference code: ScrollPrize/villa (MIT). Data: Vesuvius Challenge open data, CC BY-NC 4.0 &mdash; non-commercial use, please credit the Vesuvius Challenge.
+  Models: Reader V3 and ScribblePU by Domenico Russo (MIT); Argus V3 by ruiconte (Louis De Puyfontaine) (MIT), built on Reader V3.
+  All three use the Vesuvius Challenge team's ink_9um network. Inference code: ScrollPrize/villa (MIT). Data: Vesuvius Challenge open data, CC BY-NC 4.0 &mdash; non-commercial use, please credit the Vesuvius Challenge.
   This app: github.com/jamiejmann/vesuvius-cpu-reader.
 </footer>
 <script>
 const $ = id => document.getElementById(id);
-let SEGS = [], current = null, meta = null, roi = null, info = null, polling = null, secPerPatch = 2.3;
+let MODELS = [], SEGS = [], current = null, meta = null, roi = null, info = null, polling = null, secPerPatch = 2.3;
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
@@ -131,7 +137,21 @@ async function loadInfo() {
     (c.avail_gb ? `, ${c.avail_gb.toFixed(1)} GB memory free` : '') +
     `. The reader will use <b>${info.threads}</b> threads.<br>Images are saved in <b>${info.out_dir}</b>.` +
     (info.model_ready ? '' : '<br>The model (about 140 MB) downloads automatically the first time.');
+  if (info.models) {
+    MODELS = info.models;
+    $('model').innerHTML = MODELS.map(m => `<option value="${m.id}">${m.label}${m.default ? ' (default)' : ''}</option>`).join('');
+    $('model').value = MODELS.find(m => m.default).id;
+    showModel();
+  }
 }
+function curModel() { return MODELS.find(m => m.id === $('model').value) || {id: 'reader-v3', tile: 384, label: 'Reader V3', default: true}; }
+function showModel() {
+  const m = curModel();
+  $('modelNote').innerHTML = `${m.credit} ${m.about} <a href="${m.page}" target="_blank" rel="noopener">Model page</a>` +
+    (m.ready ? '' : ` <br>Downloads automatically the first time you use it (about ${m.size_mb} MB).`);
+  updateEstimate();
+}
+$('model').onchange = showModel;
 
 async function loadSegments(refresh) {
   try {
@@ -201,17 +221,18 @@ function updateEstimate() {
   if (!current) return;
   if (!meta) { $('estimate').textContent = 'Time depends on the size of the segment.'; return; }
   const h = roi ? roi[1]-roi[0] : meta.full_h, w = roi ? roi[3]-roi[2] : meta.full_w;
-  // 384-px patches every 192 px; blank areas are skipped, so this is an upper bound.
-  const patches = Math.ceil((h + 192) / 192) * Math.ceil((w + 192) / 192);
+  // Tiles (384 px for Reader V3, 256 px for Argus V3) every half tile; blank areas are skipped, so this is an upper bound.
+  const tile = curModel().tile || 384, step = tile / 2, rel = (tile / 384) ** 2;
+  const patches = Math.ceil((h + step) / step) * Math.ceil((w + step) / step);
   const mult = $('dir').value === 'both' ? 2 : 1;
-  $('estimate').textContent = `Up to about ${patches} patches — roughly ${fmtTime(patches * secPerPatch * mult)} or less on this computer (blank areas are skipped).`;
+  $('estimate').textContent = `Up to about ${patches} patches — roughly ${fmtTime(patches * secPerPatch * rel * mult)} or less on this computer (blank areas are skipped).`;
 }
 $('dir').onchange = updateEstimate;
 
 // --- run / progress
 $('go').onclick = async () => {
   try {
-    await api('/api/run', {volume: current.url, roi, direction: $('dir').value, label: current.name ? `${current.scroll}_${current.name}` : ''});
+    await api('/api/run', {volume: current.url, roi, direction: $('dir').value, model: $('model').value, label: current.name ? `${current.scroll}_${current.name}` : ''});
     $('go').disabled = true; $('stop').disabled = false; $('results').innerHTML = '<p class="muted">Working...</p>';
     poll();
   } catch (e) { $('status').innerHTML = `<span class="err">${e.message}</span>`; }
@@ -228,7 +249,10 @@ async function tick() {
   $('log').textContent = s.log.join('\n'); $('log').scrollTop = 1e9;
   if (s.state !== 'running') {
     clearInterval(polling); $('go').disabled = !current; $('stop').disabled = true;
-    if (s.state === 'done') showResults(s.images, s.scan);
+    if (s.state === 'done') {
+      const m = MODELS.find(x => x.id === L.model); if (m && !m.ready) { m.ready = true; if (m.id === $('model').value) showModel(); }
+      showResults(s.images, s.scan, L.model_label);
+    }
     if (s.state === 'stopped') $('results').innerHTML = '<p class="muted">Stopped. Nothing was saved for this run.</p>';
   }
 }
@@ -311,7 +335,7 @@ function wireViewer() {
     ['vContrast','vBright','vCut','vOpacity'].forEach(id => $(id).oninput()); };
   $('vSave').onclick = () => { if (!VIEWS[0]) return; const a = document.createElement('a'); a.download = (VIEWS[0].name || 'ink') + '_view.png'; a.href = VIEWS[0].canvas.toDataURL('image/png'); a.click(); };
 }
-async function showResults(images, scanPath) {
+async function showResults(images, scanPath, modelLabel) {
   const R = $('results'); R.innerHTML = viewerHTML(!!scanPath); VIEWS = []; SCAN = null; VIEW.mode = 'ink';
   wireViewer();
   const t = Date.now();
@@ -319,7 +343,7 @@ async function showResults(images, scanPath) {
   for (const [i, p] of images.entries()) {
     const f = document.createElement('figure'), c = document.createElement('canvas');
     f.appendChild(c);
-    f.insertAdjacentHTML('beforeend', `<figcaption>${i ? 'Reversed layer order' : 'Your result'} — saved (unchanged) as ${p} <a href="#">open folder</a></figcaption>`);
+    f.insertAdjacentHTML('beforeend', `<figcaption>${i ? 'Reversed layer order' : 'Your result'}${modelLabel ? ' (' + modelLabel + ')' : ''} — saved (unchanged) as ${p} <a href="#">open folder</a></figcaption>`);
     f.querySelector('a').onclick = ev => { ev.preventDefault(); api('/api/open', {path: p}); };
     R.appendChild(f);
     const ink = await loadGray(`/file?path=${encodeURIComponent(p)}&t=${t}`);

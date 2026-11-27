@@ -2,6 +2,12 @@ Vesuvius Reader bundles or downloads the following. Thank you to everyone who ma
 
 - Reader V3 ink model and checkpoint by Domenico Russo (MIT). Downloaded on first run from
   https://huggingface.co/domenicor046/reader-v3 (sha256-checked). https://github.com/DomRusso2/reader-v3
+- Argus V3 ink model by ruiconte (Louis De Puyfontaine) (MIT), an average of four fine-tunes of Reader V3.
+  Downloaded only if you choose it, from https://huggingface.co/ruiconte/argus-v3 (sha256-checked).
+  Training code: https://github.com/ruiconte/ink-swarm
+- ScribblePU / Reader-PU ink model (checkpoint reader-pu-deconly-soup50.pth) by Domenico Russo (MIT).
+  Downloaded only if you choose it, from https://huggingface.co/domenicor046/scribble-pu (sha256-checked).
+  https://github.com/DomRusso2/scribble-pu
 - villa (ScrollPrize/villa) by the Vesuvius Challenge team and contributors (MIT): the ink-inference code in villa/.
 - Python (PSF License, see python/LICENSE.txt), PyTorch and torchvision (BSD-3-Clause), timm (Apache-2.0),
   NumPy (BSD-3-Clause), Pillow (MIT-CMU), zarr / numcodecs (MIT), tifffile and imagecodecs (BSD-3-Clause),

@@ -49,6 +49,43 @@ class T(unittest.TestCase):
         self.assertEqual(app.safe_name("PHerc1447 w058/../x"), "PHerc1447_w058_.._x")
         self.assertEqual(app.safe_name("///"), "segment")
 
+    def test_models_table(self):
+        self.assertEqual(core.DEFAULT_MODEL, "reader-v3")
+        self.assertEqual(core.CKPT_SHA256, core.MODELS["reader-v3"]["sha256"])
+        self.assertEqual(core.model_path().name, "reader-v3.pth")  # default file name unchanged
+        files = [m["file"] for m in core.MODELS.values()]
+        self.assertEqual(len(files), len(set(files)))  # each model has its own file
+        for m in core.MODELS.values():
+            self.assertTrue(m["url"].startswith("https://huggingface.co/"))
+            self.assertEqual(len(m["sha256"]), 64)
+            self.assertIn("MIT", m["credit"])
+        with self.assertRaises(ValueError):
+            core.model_info("nope")
+
+    def test_own_checkpoint_never_overwritten(self):
+        d = Path(tempfile.mkdtemp())
+        own = d / "my_model.pth"; own.write_bytes(b"not reader v3")
+        got = core.fetch_checkpoint(own)            # used as is, no download
+        self.assertEqual(got, own)
+        self.assertEqual(own.read_bytes(), b"not reader v3")
+        got = core.fetch_checkpoint(own, "argus-v3")
+        self.assertEqual(own.read_bytes(), b"not reader v3")
+
+    def test_start_run_args(self):
+        seen = []
+        orig = app.JOB.start
+        app.JOB.start = lambda args, name: seen.append((args, name))
+        try:
+            app.start_run({"volume": "s3://b/x.zarr", "label": "w058"})
+            app.start_run({"volume": "s3://b/x.zarr", "label": "w058", "model": "argus-v3"})
+            with self.assertRaises(ValueError):
+                app.start_run({"volume": "s3://b/x.zarr", "model": "bogus"})
+        finally:
+            app.JOB.start = orig
+        (a0, n0), (a1, n1) = seen
+        self.assertNotIn("--model", a0); self.assertEqual(n0, "w058")      # default run: same arguments as v1.0.0
+        self.assertEqual(a1[-2:], ["--model", "argus-v3"]); self.assertEqual(n1, "w058_argus-v3")
+
 
 if __name__ == "__main__":
     unittest.main()

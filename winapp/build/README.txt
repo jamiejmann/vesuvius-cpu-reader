@@ -15,6 +15,17 @@ No graphics card, no Python install, no command line.
    and press "Read the ink". The first run downloads the Reader V3 model (about 140 MB).
 4. Your images are saved in Documents\Vesuvius Reader. White marks are likely ink.
 
+Which ink model? (the "Ink model" menu next to "Read the ink")
+- Reader V3 (default) by Domenico Russo. The same model as before.
+- Argus V3 by ruiconte (Louis De Puyfontaine): Reader V3 tuned on native 8-9 um scans. Its authors report
+  a little less false ink on scrolls it never saw. About 273 MB, downloaded the first time you pick it.
+- ScribblePU (Reader-PU) by Domenico Russo: Reader V3 retuned from thin hand-drawn lines. Its author reports
+  thinner strokes and clearer gaps between letters in crowded rows. About 273 MB, downloaded the first time.
+All three run the same way and take about the same time. Each model is checked (sha256) and kept in its own
+file, so trying one never replaces another. Results from other models get the model name in the folder name.
+Trying two models on the same small area is a nice way to compare them. No model is "right": they are
+different views of the same scan.
+
 How long does it take? On an AMD Ryzen 5 7520U laptop, a 2048 x 4096 pixel area took about 11 minutes.
 Smaller boxes finish in a minute or two. Close other heavy programs for the best speed.
 
@@ -24,5 +35,6 @@ GitHub or in the Vesuvius Challenge Discord.
 
 "Self-test.bat" runs a tiny check (a 384 x 768 area of PHerc1447 w058) and should finish with "ok": true.
 
-Credits: Reader V3 by Domenico Russo; inference code from the Vesuvius Challenge team's villa repository;
+Credits: Reader V3 and ScribblePU by Domenico Russo; Argus V3 by ruiconte (Louis De Puyfontaine), built on
+Reader V3; the ink_9um network and inference code from the Vesuvius Challenge team's villa repository;
 scroll data from the Vesuvius Challenge (CC BY-NC 4.0). See the licenses folder.

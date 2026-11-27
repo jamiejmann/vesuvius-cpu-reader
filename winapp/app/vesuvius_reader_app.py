@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Vesuvius Reader - a small local app around Reader V3 for people without a GPU.
+"""Vesuvius Reader - a small local app around Reader V3 (and two related ink models) for people without a GPU.
 
 Double-click "Vesuvius Reader.bat" (Windows) or run `python vesuvius_reader_app.py`.
 It starts a tiny web server on this computer only (127.0.0.1) and opens it in your browser.
 Nothing is sent anywhere except the scroll-data downloads from the public Vesuvius Challenge
-bucket and the one-time model download from Hugging Face. Uses only the Python standard
+bucket and the one-time model downloads from Hugging Face. Uses only the Python standard
 library here; the heavy lifting happens in reader_core.py in a separate process.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import reader_core as core  # noqa: E402  (light import: no torch at module level)
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 BUCKET = "vesuvius-challenge-open-data"
 BUCKET_HTTPS = f"https://{BUCKET}.s3.amazonaws.com/"
 META_URL = BUCKET_HTTPS + "metadata.min.json"
@@ -239,7 +239,12 @@ def start_run(body: dict) -> dict:
         roi = [int(x) for x in roi]
         if len(roi) != 4 or roi[1] <= roi[0] or roi[3] <= roi[2]:
             raise ValueError("The selected area is empty; drag a rectangle on the preview.")
+    model = body.get("model") or core.DEFAULT_MODEL
+    if model not in core.MODELS:
+        raise ValueError(f"Unknown model: {model}")
     label = safe_name(body.get("label") or Path(volume.rstrip("/")).name)
+    if model != core.DEFAULT_MODEL:  # keep Reader V3 file names exactly as before; tag the others
+        label = safe_name(f"{label}_{model}")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = output_dir() / f"{label}_{stamp}" / label
     args = ["run", volume, "--out", str(out), "--direction", body.get("direction", "forward")]
@@ -248,6 +253,8 @@ def start_run(body: dict) -> dict:
     for k, flag in (("threads", "--threads"), ("batch", "--batch-size")):
         if body.get(k):
             args += [flag, str(int(body[k]))]
+    if model != core.DEFAULT_MODEL:
+        args += ["--model", model]
     JOB.start(args, label)
     return {"ok": True, "out": str(out.parent)}
 
@@ -297,7 +304,8 @@ class Handler(BaseHTTPRequestHandler):
                 info = core.cpu_info()
                 self._json({"version": APP_VERSION, "cpu": info, "threads": core.auto_threads(info),
                             "batch": core.auto_batch(info), "out_dir": str(output_dir()),
-                            "model_ready": (core.data_dir() / "reader-v3.pth").exists(), "windows": os.name == "nt"})
+                            "model_ready": core.model_ready(core.DEFAULT_MODEL), "models": core.models_summary(),
+                            "windows": os.name == "nt"})
             elif u.path == "/api/segments":
                 force = parse_qs(u.query).get("refresh") == ["1"]
                 self._json({"segments": get_catalog(force)})

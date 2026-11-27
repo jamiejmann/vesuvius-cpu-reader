@@ -18,6 +18,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--app", default=str(Path(__file__).resolve().parents[1] / "app"))
+    ap.add_argument("--models", action="store_true",
+                    help="also read the tiny area with Argus V3 and ScribblePU (downloads about 550 MB the first time)")
     a = ap.parse_args()
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     base = f"http://127.0.0.1:{port}"
@@ -73,6 +75,15 @@ def main() -> int:
         scan = call("/file?path=" + urllib.request.quote(st["scan"]))
         assert isinstance(scan, bytes) and scan[:4] == b"\x89PNG"
         print("tiny read OK in", round(st["elapsed_s"]), "s:", st["images"][0])
+        assert st["last"].get("model") == "reader-v3", st["last"]
+        if a.models:
+            for m in ("argus-v3", "scribblepu"):
+                r = call("/api/run", {"volume": W058, "roi": [2200, 2584, 2200, 2968], "label": "smoke", "model": m})
+                assert r["out"].rsplit("/", 1)[-1].rsplit("\\", 1)[-1].startswith(f"smoke_{m}_"), r
+                st = wait_done(1800)
+                assert st["state"] == "done" and st["images"] and st["last"].get("model") == m, st
+                print(f"tiny read with {m} OK in", round(st["elapsed_s"]), "s:", st["images"][0])
+        call("/api/run", {"volume": W058, "model": "not-a-model"}, expect=400)
         call("/api/run", {"volume": W058, "label": "smoke_stop"})
         time.sleep(8)
         call("/api/run", {"volume": W058}, expect=400)  # already running

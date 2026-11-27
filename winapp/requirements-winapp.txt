@@ -14,3 +14,7 @@ numcodecs==0.17.1
 fsspec==2026.9.0
 aiohttp==3.14.5
 psutil==7.2.2
+# Transitive dependencies pinned to the versions shipped in v1.0.0, so the bundle only changes where the app changed.
+filelock==4.2.12
+huggingface_hub==2.4.0
+packaging==26.3
