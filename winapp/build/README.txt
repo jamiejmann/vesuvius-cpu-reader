@@ -21,7 +21,11 @@ Which ink model? (the "Ink model" menu next to "Read the ink")
   a little less false ink on scrolls it never saw. About 273 MB, downloaded the first time you pick it.
 - ScribblePU (Reader-PU) by Domenico Russo: Reader V3 retuned from thin hand-drawn lines. Its author reports
   thinner strokes and clearer gaps between letters in crowded rows. About 273 MB, downloaded the first time.
-All three run the same way and take about the same time. Each model is checked (sha256) and kept in its own
+- Reader V4 by Domenico Russo: a newer reader from the same author, trained from scratch with ScribblePU. He
+  reports thinner, better-separated letters at the same speed as Reader V3. About 140 MB, downloaded the first
+  time. Reader V3 stays the default for now.
+These models run the same way and take about the same time. Reader V4 is about as fast as Reader V3; Argus V3
+is a little quicker on small areas because it uses smaller tiles. Each model is checked (sha256) and kept in its own
 file, so trying one never replaces another. Results from other models get the model name in the folder name.
 Trying two models on the same small area is a nice way to compare them. No model is "right": they are
 different views of the same scan.
@@ -35,6 +39,6 @@ GitHub or in the Vesuvius Challenge Discord.
 
 "Self-test.bat" runs a tiny check (a 384 x 768 area of PHerc1447 w058) and should finish with "ok": true.
 
-Credits: Reader V3 and ScribblePU by Domenico Russo; Argus V3 by ruiconte (Louis De Puyfontaine), built on
+Credits: Reader V3, Reader V4 and ScribblePU by Domenico Russo; Argus V3 by ruiconte (Louis De Puyfontaine), built on
 Reader V3; the ink_9um network and inference code from the Vesuvius Challenge team's villa repository;
 scroll data from the Vesuvius Challenge (CC BY-NC 4.0). See the licenses folder.

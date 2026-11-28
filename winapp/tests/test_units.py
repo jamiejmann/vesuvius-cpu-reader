@@ -86,6 +86,21 @@ class T(unittest.TestCase):
         self.assertNotIn("--model", a0); self.assertEqual(n0, "w058")      # default run: same arguments as v1.0.0
         self.assertEqual(a1[-2:], ["--model", "argus-v3"]); self.assertEqual(n1, "w058_argus-v3")
 
+    def test_payload_drops_unknown_training_loss(self):
+        raw = {"config": {"loss": {"terms": [
+            {"name": "BrierNNPULoss", "weight": 1.0},
+            {"name": "LabelSmoothedDCAndBCELoss", "weight": 0.25},
+        ]}}}
+        out = core._payload_for_inference(raw)
+        self.assertEqual([t["name"] for t in out["config"]["loss"]["terms"]], ["LabelSmoothedDCAndBCELoss"])
+        self.assertEqual(out["config"]["loss"]["terms"][0]["weight"], 0.25)
+        self.assertIsNot(out, raw)  # original checkpoint payload is not rewritten in place
+        v3 = {"config": {"loss": {"terms": [{"name": "LabelSmoothedDCAndBCELoss", "weight": 1.0}]}}}
+        self.assertIs(core._payload_for_inference(v3), v3)
+        only = core._payload_for_inference({"config": {"loss": {"terms": [{"name": "BrierNNPULoss"}]}}})
+        self.assertEqual(only["config"]["loss"]["terms"][0]["name"], "LabelSmoothedDCAndBCELoss")
+
+
 
 if __name__ == "__main__":
     unittest.main()

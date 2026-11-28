@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read a Vesuvius Challenge segment with Reader V3 (or --model argus-v3 / scribblepu) on a CPU-only machine, in one command.
+"""Read a Vesuvius Challenge segment with Reader V3 (or --model argus-v3 / scribblepu / reader-v4) on a CPU-only machine, in one command.
 
     python read_segment_cpu.py <surface-volume.zarr URL or path> [--roi Y0 Y1 X0 X1] [--out out/name]
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse, hashlib, os, sys, time, urllib.request
 from pathlib import Path
 
-# Same network and file layout for all three; each has its own file and sha256 (see README, "Other ink models").
+# Same network and file layout; each has its own file and sha256 (see README, "Other ink models").
 MODELS = {
     "reader-v3": ("Reader V3 (Domenico Russo, MIT)",
                   "https://huggingface.co/domenicor046/reader-v3/resolve/main/reader-v3.pth",
@@ -28,6 +28,9 @@ MODELS = {
     "scribblepu": ("ScribblePU / Reader-PU (Domenico Russo, MIT)",
                    "https://huggingface.co/domenicor046/scribble-pu/resolve/main/reader-pu-deconly-soup50.pth",
                    "5a966b29ec5ff8eabc23315ac2bffa56525c575537f1b4dc807801ded569130b"),
+    "reader-v4": ("Reader V4 (Domenico Russo, MIT)",
+                  "https://huggingface.co/domenicor046/reader-v4/resolve/main/reader-v4.pth",
+                  "d3bf96b910916d0a9653aaaf11d6033cbc17b3db32c0130a56084917fab8fecb"),
 }
 CKPT_URL, CKPT_SHA256 = MODELS["reader-v3"][1], MODELS["reader-v3"][2]
 
@@ -122,6 +125,21 @@ def main() -> int:
     ckpt_path = Path(a.checkpoint) if a.checkpoint else \
         Path.home() / ".cache" / "reader-v3" / MODELS[a.model][1].rsplit("/", 1)[1]
     ckpt = fetch_checkpoint(ckpt_path, a.model)
+    # Inference does not use the training loss, but villa still parses it. Reader V4 stores BrierNNPULoss.
+    _load = infer.load_checkpoint
+    def _load_for_infer(path, *a, **kw):
+        payload = _load(path, *a, **kw)
+        cfg = payload.get("config") if isinstance(payload, dict) else None
+        loss = cfg.get("loss") if isinstance(cfg, dict) else None
+        terms = loss.get("terms") if isinstance(loss, dict) else None
+        if isinstance(terms, list) and any(isinstance(t, dict) and t.get("name") not in (None, "LabelSmoothedDCAndBCELoss") for t in terms):
+            kept = [t for t in terms if not isinstance(t, dict) or t.get("name") == "LabelSmoothedDCAndBCELoss"]
+            if not kept:
+                kept = [{"name": "LabelSmoothedDCAndBCELoss", "weight": 1.0}]
+            payload = dict(payload)
+            payload["config"] = {**cfg, "loss": {**loss, "terms": kept}}
+        return payload
+    infer.load_checkpoint = _load_for_infer
     if a.model == "argus-v3" and sha256_of(ckpt) == MODELS["argus-v3"][2]:
         # Argus V3 was fine-tuned on 256 px tiles (its card; ink-sdk runs it the same way), but its file stores 384.
         import dataclasses

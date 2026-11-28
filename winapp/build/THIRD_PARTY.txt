@@ -8,6 +8,11 @@ Vesuvius Reader bundles or downloads the following. Thank you to everyone who ma
 - ScribblePU / Reader-PU ink model (checkpoint reader-pu-deconly-soup50.pth) by Domenico Russo (MIT).
   Downloaded only if you choose it, from https://huggingface.co/domenicor046/scribble-pu (sha256-checked).
   https://github.com/DomRusso2/scribble-pu
+- Reader V4 ink model by Domenico Russo (MIT, Copyright (c) 2026 Domenico Russo). Downloaded only if you
+  choose it, from https://huggingface.co/domenicor046/reader-v4 (sha256-checked).
+  https://github.com/DomRusso2/reader-v4
+  Like Reader V3, its published training list includes public PHerc. Paris 4 segments (the Vesuvius Challenge
+  has a publication hold on Paris 4 results until 25 June 2027). PHerc. 0800 was not found in that list.
 - villa (ScrollPrize/villa) by the Vesuvius Challenge team and contributors (MIT): the ink-inference code in villa/.
 - Python (PSF License, see python/LICENSE.txt), PyTorch and torchvision (BSD-3-Clause), timm (Apache-2.0),
   NumPy (BSD-3-Clause), Pillow (MIT-CMU), zarr / numcodecs (MIT), tifffile and imagecodecs (BSD-3-Clause),

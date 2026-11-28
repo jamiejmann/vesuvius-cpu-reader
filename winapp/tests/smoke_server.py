@@ -77,7 +77,7 @@ def main() -> int:
         print("tiny read OK in", round(st["elapsed_s"]), "s:", st["images"][0])
         assert st["last"].get("model") == "reader-v3", st["last"]
         if a.models:
-            for m in ("argus-v3", "scribblepu"):
+            for m in ("argus-v3", "scribblepu", "reader-v4"):
                 r = call("/api/run", {"volume": W058, "roi": [2200, 2584, 2200, 2968], "label": "smoke", "model": m})
                 assert r["out"].rsplit("/", 1)[-1].rsplit("\\", 1)[-1].startswith(f"smoke_{m}_"), r
                 st = wait_done(1800)

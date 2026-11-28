@@ -19,10 +19,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-# The ink models the app can use. All three are the same kind of network (villa's ink_9um "3D stem + 2D U-Net",
-# 17 layers of a ~9 um surface volume), so villa's own inference code runs every one of them unchanged; it reads the
-# tile size and normalisation stored inside each checkpoint. Each is downloaded on demand into its own file and
-# checked against its own sha256, so one model never replaces another.
+# The ink models the app can use. They share villa's ink_9um "3D stem + 2D U-Net" (17 layers of a ~9 um surface
+# volume), so villa's inference code runs them; it reads the tile size and normalisation stored inside each checkpoint.
+# Each is downloaded on demand into its own file and checked against its own sha256, so one model never replaces another.
 MODELS: dict[str, dict] = {
     "reader-v3": {
         "label": "Reader V3",
@@ -60,6 +59,17 @@ MODELS: dict[str, dict] = {
         "about": "A sharper second look: its author reports thinner strokes and clearer gaps between letters in "
                  "crowded rows.",
         "page": "https://huggingface.co/domenicor046/scribble-pu",
+    },
+    "reader-v4": {
+        "label": "Reader V4",
+        "file": "reader-v4.pth",
+        "url": "https://huggingface.co/domenicor046/reader-v4/resolve/main/reader-v4.pth",
+        "sha256": "d3bf96b910916d0a9653aaaf11d6033cbc17b3db32c0130a56084917fab8fecb",
+        "size_mb": 140,
+        "tile": 384,
+        "credit": "Reader V4 by Domenico Russo (MIT), trained from scratch with ScribblePU on the Vesuvius Challenge team's ink_9um network.",
+        "about": "A newer reader from the same author as Reader V3. He reports thinner, better-separated letters at the same speed. Its scores sit a little differently, so the usual preview may look dimmer; he suggests stretching from about the 60th-75th percentile to the 99th. Reader V3 stays the default for now.",
+        "page": "https://huggingface.co/domenicor046/reader-v4",
     },
 }
 DEFAULT_MODEL = "reader-v3"
@@ -317,10 +327,44 @@ class _Progress:
                      msg=f"Reading the scroll: {done} of {self.total or '?'} patches")
 
 
+# villa at the commit this app pins only accepts one training-loss name when it reads a checkpoint.
+# Inference never uses that loss. Reader V4 (and other ScribblePU models) store BrierNNPULoss, so we drop
+# unknown loss terms and, if none remain, put a dummy supported name in their place. The weights are unchanged.
+_VILLA_INFER_LOSS = "LabelSmoothedDCAndBCELoss"
+
+
+def _payload_for_inference(payload):
+    if not isinstance(payload, dict):
+        return payload
+    cfg = payload.get("config")
+    if not isinstance(cfg, dict):
+        return payload
+    loss = cfg.get("loss")
+    terms = loss.get("terms") if isinstance(loss, dict) else None
+    if not isinstance(terms, list) or all(not isinstance(t, dict) or t.get("name") == _VILLA_INFER_LOSS for t in terms):
+        return payload
+    kept = [t for t in terms if not isinstance(t, dict) or t.get("name") == _VILLA_INFER_LOSS]
+    if not kept:
+        kept = [{"name": _VILLA_INFER_LOSS, "metric_name": "unused-at-inference", "weight": 1.0}]
+    payload = dict(payload)
+    payload["config"] = {**cfg, "loss": {**loss, "terms": kept}}
+    return payload
+
+
+def _allow_scribblepu_checkpoints(infer) -> None:
+    orig = infer.load_checkpoint
+    if getattr(orig, "_vesuvius_reader_loss_shim", False):
+        return
+    def load_checkpoint(path, *a, **kw):
+        return _payload_for_inference(orig(path, *a, **kw))
+    load_checkpoint._vesuvius_reader_loss_shim = True
+    infer.load_checkpoint = load_checkpoint
+
+
 def _use_model_tile(infer, model: str, ckpt: Path) -> None:
     """Run each checked model at the tile size its authors used (Argus V3: 256 px; ink-sdk does the same).
 
-    villa takes the tile size from the checkpoint's stored crop size (384 px for all three files), so this only
+    villa takes the tile size from the checkpoint's stored crop size (384 px in the current files), so this only
     changes anything for a model whose table entry says otherwise. Reader V3 is never touched."""
     tile = model_info(model).get("tile")
     if model == DEFAULT_MODEL or not tile or sha256_of(ckpt) != model_info(model)["sha256"]:
@@ -348,6 +392,7 @@ def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0,
     from vesuvius.ink_detection.inference import infer
 
     ckpt = fetch_checkpoint(checkpoint, model)
+    _allow_scribblepu_checkpoints(infer)
     _use_model_tile(infer, model, ckpt)
     out_prefix.parent.mkdir(parents=True, exist_ok=True)
 
