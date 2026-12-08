@@ -1,5 +1,5 @@
 """Fast unit tests that need no network and no torch:  python -m unittest tests/test_units.py"""
-import os, sys, tempfile, unittest
+import importlib.util, os, sys, tempfile, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -9,6 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root: read_
 import reader_core as core  # noqa: E402
 import read_segment_cpu as cli  # noqa: E402
 import vesuvius_reader_app as app  # noqa: E402
+
+# The CI "unit tests" step runs on a plain Python without numpy/tifffile/Pillow; those tests are skipped there
+# (the bundle's self-test and smoke test cover the reader with the bundled packages).
+needs_arrays = unittest.skipUnless(all(importlib.util.find_spec(m) for m in ("numpy", "tifffile", "PIL")),
+                                   "needs numpy, tifffile and Pillow")
 
 META = {"samples": {"PHerc1447": {
     "sample": {"properties": {"type": "scroll"}},
@@ -102,6 +107,7 @@ class T(unittest.TestCase):
         only = core._payload_for_inference({"config": {"loss": {"terms": [{"name": "BrierNNPULoss"}]}}})
         self.assertEqual(only["config"]["loss"]["terms"][0]["name"], "LabelSmoothedDCAndBCELoss")
 
+    @needs_arrays
     def test_back_check_uses_the_front_scale(self):
         import numpy as np
         rng = np.random.default_rng(1)
@@ -122,6 +128,7 @@ class T(unittest.TestCase):
         self.assertEqual(same["front_above_p95"], same["back_above_p95"])
         self.assertEqual(same["front_mean"], same["back_mean"])
 
+    @needs_arrays
     def test_back_check_ignores_unwritten_area(self):
         import numpy as np
         fwd = np.zeros((20, 20), "uint8"); fwd[:, :10] = np.arange(1, 11) * 20
@@ -130,6 +137,7 @@ class T(unittest.TestCase):
         self.assertEqual(st["pixels"], 200)                                # only where the front wrote something
         self.assertEqual(core.back_check_stats(np.zeros((4, 4), "uint8"), rev[:4, :4])["pixels"], 0)
 
+    @needs_arrays
     def test_back_check_png_and_cli_agree(self):
         import numpy as np, tifffile
         from PIL import Image
@@ -147,6 +155,7 @@ class T(unittest.TestCase):
             self.assertEqual(im2.size, im.size)
         self.assertIn("front", core.back_check_sentence(st)); self.assertIn("%", core.back_check_sentence(st))
 
+    @needs_arrays
     def test_back_check_text_wraps_on_small_areas(self):
         import numpy as np, tifffile
         from PIL import Image
