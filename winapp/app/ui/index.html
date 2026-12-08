@@ -89,6 +89,8 @@
         <option value="both">Try both (twice as long)</option>
       </select>
     </div>
+    <div class="row"><label><input type="checkbox" id="backCheck"> Also read the back of the sheet (check)</label></div>
+    <p class="muted" id="backNote" style="display:none">Optional. Reads the same layers in reverse order, as if looking from the back of the papyrus, and shows it next to the front on the <b>same brightness scale</b>, with two plain numbers. If the front shows strokes and the back only soft blobs, the strokes are a little more likely to be real ink. It is a hint, not proof, and it takes about twice as long. The idea comes from Manaf's <a href="https://github.com/Manaf-ship-it/vesuvius-lowram-unwrap" target="_blank" rel="noopener">vesuvius-lowram-unwrap</a>; thank you, Manaf. The layer order above is not used while this is ticked.</p>
     <p class="muted" id="estimate">Pick a segment first.</p>
     <div class="row"><button id="go" class="primary" disabled>Read the ink</button><button id="stop" disabled>Stop</button></div>
     <div class="bar"><div id="barFill"></div></div>
@@ -224,15 +226,16 @@ function updateEstimate() {
   // Tiles (384 px for Reader V3, 256 px for Argus V3) every half tile; blank areas are skipped, so this is an upper bound.
   const tile = curModel().tile || 384, step = tile / 2, rel = (tile / 384) ** 2;
   const patches = Math.ceil((h + step) / step) * Math.ceil((w + step) / step);
-  const mult = $('dir').value === 'both' ? 2 : 1;
+  const mult = ($('dir').value === 'both' || $('backCheck').checked) ? 2 : 1;
   $('estimate').textContent = `Up to about ${patches} patches — roughly ${fmtTime(patches * secPerPatch * rel * mult)} or less on this computer (blank areas are skipped).`;
 }
 $('dir').onchange = updateEstimate;
+$('backCheck').onchange = () => { $('backNote').style.display = $('backCheck').checked ? '' : 'none'; $('dir').disabled = $('backCheck').checked; updateEstimate(); };
 
 // --- run / progress
 $('go').onclick = async () => {
   try {
-    await api('/api/run', {volume: current.url, roi, direction: $('dir').value, model: $('model').value, label: current.name ? `${current.scroll}_${current.name}` : ''});
+    await api('/api/run', {volume: current.url, roi, direction: $('dir').value, reverse_check: $('backCheck').checked, model: $('model').value, label: current.name ? `${current.scroll}_${current.name}` : ''});
     $('go').disabled = true; $('stop').disabled = false; $('results').innerHTML = '<p class="muted">Working...</p>';
     poll();
   } catch (e) { $('status').innerHTML = `<span class="err">${e.message}</span>`; }
@@ -251,7 +254,7 @@ async function tick() {
     clearInterval(polling); $('go').disabled = !current; $('stop').disabled = true;
     if (s.state === 'done') {
       const m = MODELS.find(x => x.id === L.model); if (m && !m.ready) { m.ready = true; if (m.id === $('model').value) showModel(); }
-      showResults(s.images, s.scan, L.model_label);
+      showResults(s.images, s.scan, L.model_label, s.back_check);
     }
     if (s.state === 'stopped') $('results').innerHTML = '<p class="muted">Stopped. Nothing was saved for this run.</p>';
   }
@@ -335,7 +338,7 @@ function wireViewer() {
     ['vContrast','vBright','vCut','vOpacity'].forEach(id => $(id).oninput()); };
   $('vSave').onclick = () => { if (!VIEWS[0]) return; const a = document.createElement('a'); a.download = (VIEWS[0].name || 'ink') + '_view.png'; a.href = VIEWS[0].canvas.toDataURL('image/png'); a.click(); };
 }
-async function showResults(images, scanPath, modelLabel) {
+async function showResults(images, scanPath, modelLabel, backCheck) {
   const R = $('results'); R.innerHTML = viewerHTML(!!scanPath); VIEWS = []; SCAN = null; VIEW.mode = 'ink';
   wireViewer();
   const t = Date.now();
@@ -348,6 +351,15 @@ async function showResults(images, scanPath, modelLabel) {
     R.appendChild(f);
     const ink = await loadGray(`/file?path=${encodeURIComponent(p)}&t=${t}`);
     const v = {canvas: c, ink, name: p.split(/[\\/]/).pop().replace(/\.png$/i, '')}; VIEWS.push(v); renderView(v);
+  }
+  // The optional back-of-the-sheet check: a finished picture (front | back on the front's scale), shown as saved.
+  if (backCheck && backCheck.image) {
+    const f = document.createElement('figure'), im = document.createElement('img');
+    im.src = `/file?path=${encodeURIComponent(backCheck.image)}&t=${t}`; im.style.width = '100%';
+    f.appendChild(im);
+    const cap = document.createElement('figcaption');
+    cap.textContent = `Back of the sheet (check): front on the left, back on the right, both on the front's brightness scale. ${backCheck.text} A hint, not proof. Saved as ${backCheck.image}`;
+    f.appendChild(cap); R.appendChild(f);
   }
   // Side by side with the team's published map, if there is one (cropped to the same area).
   if (current && current.official_preview && meta) {

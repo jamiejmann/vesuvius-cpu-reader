@@ -97,12 +97,14 @@ class Job:
         self.log: list[str] = []
         self.images: list[str] = []
         self.scan: str | None = None
+        self.back_check: dict | None = None
         self.started = 0.0
         self.name = ""
 
     def snapshot(self) -> dict:
         with self.lock:
             return {"state": self.state, "last": self.last, "log": self.log[-40:], "images": self.images, "scan": self.scan,
+                    "back_check": self.back_check,
                     "elapsed_s": (time.time() - self.started) if self.started else 0, "name": self.name}
 
     def start(self, args: list[str], name: str) -> None:
@@ -110,6 +112,7 @@ class Job:
             if self.proc and self.proc.poll() is None:
                 raise ValueError("Already reading a segment. Press Stop first.")
             self.state, self.last, self.log, self.images, self.scan = "running", {"msg": "Starting..."}, [], [], None
+            self.back_check = None
             self.started, self.name = time.time(), name
             self.proc = spawn_worker(args)
         threading.Thread(target=self._pump, args=(self.proc,), daemon=True).start()
@@ -129,6 +132,7 @@ class Job:
                     if msg.get("stage") == "done":
                         self.images = msg.get("images", [])
                         self.scan = msg.get("scan")
+                        self.back_check = msg.get("back_check")
                     if msg.get("stage") == "error":
                         self.state = "error"
                 else:
@@ -255,6 +259,8 @@ def start_run(body: dict) -> dict:
             args += [flag, str(int(body[k]))]
     if model != core.DEFAULT_MODEL:
         args += ["--model", model]
+    if body.get("reverse_check"):  # optional, off by default
+        args += ["--reverse-check"]
     JOB.start(args, label)
     return {"ok": True, "out": str(out.parent)}
 

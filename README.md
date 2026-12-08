@@ -89,6 +89,26 @@ On the app's 384 × 768 px self-test area of PHerc1447 w058 (4 CPU threads): Rea
 (it runs on the 256 px tiles it was fine-tuned on), ScribblePU about 16 s, Reader V4 about the same as Reader V3.
 The quality claims belong to each model's authors (see their pages); this repo only makes them easy to try side by side on a CPU.
 
+## Back of the sheet (optional check)
+`--reverse-check` (and a tick box, "Also read the back of the sheet (check)", in the Windows app) reads the same layers a second
+time in the opposite order, as if looking at the back of the papyrus, and writes `<out>_back_check.png`: the front on the left
+and the back on the right, **both on the front's brightness scale** (the front's median to its 99.5th percentile; the back is never
+stretched on its own range). Under the picture are two plain numbers: the share of pixels brighter than the front's own
+95th-percentile level (front vs back), and the average brightness on that shared scale. If the front shows strokes and the back
+shows only soft blobs, the strokes are a little more likely to be real ink. It is a hint, not proof, and it reads nothing new
+into the scan. It is off by default, so a normal read is unchanged; with it on, the read takes roughly 1.5-2 times as long.
+
+```bash
+python read_segment_cpu.py <surface-volume.zarr> --roi 2200 2584 2200 2968 --out out/w058 --reverse-check --villa villa
+```
+On the app's 384 × 768 px self-test area of PHerc1447 w058 (Reader V3, 4 CPU threads, a shared 8-core Linux machine, not Windows),
+a forward-only read took about 25 s and forward plus back about 44 s.
+
+This idea comes from **Manaf**'s MIT-licensed [vesuvius-lowram-unwrap](https://github.com/Manaf-ship-it/vesuvius-lowram-unwrap)
+("reverse (verso) control shown on the same intensity scale"). This is our own small version of it, so any mistakes in it are ours.
+(`--direction both` is a different, older option: it writes the reversed read on its own scale so you can find which layer order
+suits a segment.)
+
 ## Credits
 - **Reader V3** by **Domenico Russo** (@klavis223) — model, checkpoint (MIT) and evaluation:
   github.com/DomRusso2/reader-v3, huggingface.co/domenicor046/reader-v3.
@@ -98,6 +118,8 @@ The quality claims belong to each model's authors (see their pages); this repo o
 - **Reader V4** by **Domenico Russo** (MIT): huggingface.co/domenicor046/reader-v4, github.com/DomRusso2/reader-v4.
   Like Reader V3, its published training list includes public PHerc. Paris 4 segments (publication hold until 25 June 2027).
   PHerc. 0800 was not found in that list.
+- **Manaf** (github.com/Manaf-ship-it/vesuvius-lowram-unwrap, MIT) — the idea of showing the reverse (back-of-the-sheet) read next to the front
+  on the front's intensity scale, used for the optional `--reverse-check`.
 - **villa** by the Vesuvius Challenge team and contributors — the inference code this script calls (github.com/ScrollPrize/villa).
 - **Ahggggg** — Windows reports and PRs (#2533 native vc_reader build on Windows, #2419 render hang on exit, #2420 Intel XPU)
   that showed where CPU and non-NVIDIA users get stuck. This repo complements that work rather than replacing it.

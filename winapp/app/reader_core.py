@@ -232,6 +232,86 @@ def preview_png(tif: Path, png: Path) -> None:
     Image.fromarray((np.clip((a - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype("uint8")).save(png)
 
 
+# ---------------------------------------------------------------- "back of the sheet" check
+# Idea from Manaf (github.com/Manaf-ship-it/vesuvius-lowram-unwrap, MIT): read the same layers in the opposite order
+# (as if looking at the back of the papyrus) and show that next to the front on the FRONT's brightness scale.
+# If the front shows strokes and the back shows only soft blobs, the strokes are a little more likely to be real ink.
+# This is our own small version of his idea, so any mistakes in it are ours. It is a hint, never proof.
+# The scale: the front's median (p50) -> 0 and its 99.5th percentile -> 1, and exactly the same mapping for the back.
+# The back is never stretched on its own range (that would make blobs look like ink).
+def back_check_scale(fwd):
+    """(lo, hi, p95) from the front map's written pixels (value > 0), as in the usual preview."""
+    import numpy as np
+    valid = fwd[fwd > 0]
+    if not valid.size:
+        return 0.0, 255.0, 255.0
+    return (float(np.median(valid)), float(np.percentile(valid, 99.5)), float(np.percentile(valid, 95)))
+
+
+def back_check_stats(fwd, rev) -> dict:
+    """Two plain numbers over the area the front map wrote: the share of pixels brighter than the front's own
+    95th-percentile level (front vs back), and the average brightness on the shared 0-1 scale."""
+    import numpy as np
+    fwd = np.asarray(fwd, dtype="float32"); rev = np.asarray(rev, dtype="float32")
+    h, w = min(fwd.shape[0], rev.shape[0]), min(fwd.shape[1], rev.shape[1])
+    fwd, rev = fwd[:h, :w], rev[:h, :w]
+    lo, hi, p95 = back_check_scale(fwd)
+    mask = fwd > 0
+    n = int(mask.sum())
+    if not n:
+        return {"pixels": 0, "lo": lo, "hi": hi, "p95": p95, "front_above_p95": 0.0, "back_above_p95": 0.0,
+                "front_mean": 0.0, "back_mean": 0.0}
+    scale = lambda a: np.clip((a - lo) / max(hi - lo, 1e-6), 0, 1)
+    return {"pixels": n, "lo": lo, "hi": hi, "p95": p95,
+            "front_above_p95": float((fwd[mask] > p95).mean()), "back_above_p95": float((rev[mask] > p95).mean()),
+            "front_mean": float(scale(fwd[mask]).mean()), "back_mean": float(scale(rev[mask]).mean())}
+
+
+def back_check_sentence(st: dict) -> str:
+    return (f"Pixels brighter than the front's 95th-percentile level: front {st['front_above_p95']*100:.1f}%, "
+            f"back {st['back_above_p95']*100:.1f}%. Average brightness on the same scale: front {st['front_mean']:.2f}, "
+            f"back {st['back_mean']:.2f}.")
+
+
+def back_check_png(fwd_tif: Path, rev_tif: Path, png: Path) -> dict:
+    """Write front | back side by side, both on the front's scale, with short labels and the numbers. Returns the stats."""
+    import numpy as np, tifffile
+    from PIL import Image, ImageDraw, ImageFont
+    fwd = tifffile.imread(str(fwd_tif)).astype("float32"); rev = tifffile.imread(str(rev_tif)).astype("float32")
+    st = back_check_stats(fwd, rev)
+    h, w = min(fwd.shape[0], rev.shape[0]), min(fwd.shape[1], rev.shape[1])
+    lo, hi = st["lo"], st["hi"]
+    to8 = lambda a: (np.clip((a[:h, :w] - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype("uint8")
+    size = int(max(12, min(40, w // 28)))
+    try:
+        font = ImageFont.load_default(size=size)
+    except TypeError:  # old Pillow: fixed small font
+        font = ImageFont.load_default()
+    gap, head = max(6, size // 2), size * 2
+    total_w = w * 2 + gap * 3
+    text = back_check_sentence(st) + " A hint, not proof. Both sides use the front's scale (its median to its 99.5th percentile)."
+    lines, cur = [], ""
+    for word in text.split():  # wrap to the picture's width so nothing is cut off on a small area
+        trial = (cur + " " + word).strip()
+        if cur and (font.getlength(trial) if hasattr(font, 'getlength') else 6 * len(trial)) > total_w - 2 * gap:
+            lines.append(cur); cur = word
+        else:
+            cur = trial
+    lines.append(cur)
+    line_h = int(size * 1.4)
+    canvas = Image.new("L", (total_w, head + h + gap * 2 + line_h * len(lines)), 32)
+    canvas.paste(Image.fromarray(to8(fwd)), (gap, head))
+    canvas.paste(Image.fromarray(to8(rev)), (gap * 2 + w, head))
+    d = ImageDraw.Draw(canvas)
+    d.text((gap, gap), "FRONT (normal order)", fill=255, font=font)
+    d.text((gap * 2 + w, gap), "BACK (reversed), same scale", fill=255, font=font)
+    for i, line in enumerate(lines):
+        d.text((gap, head + h + gap + i * line_h), line, fill=255 if i < 2 else 210, font=font)
+    png.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(png)
+    return st
+
+
 def segment_preview(volume: str, out_png: Path, max_side: int = 1400) -> dict:
     """A quick low-resolution look at the segment (middle layer of a coarse pyramid level)."""
     import numpy as np
@@ -378,7 +458,10 @@ def _use_model_tile(infer, model: str, ckpt: Path) -> None:
 
 
 def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0, batch=0,
-        overlap=0.5, loader_threads=4, checkpoint: Path | None = None, model: str = DEFAULT_MODEL) -> list[Path]:
+        overlap=0.5, loader_threads=4, checkpoint: Path | None = None, model: str = DEFAULT_MODEL,
+        reverse_check: bool = False) -> list[Path]:
+    if reverse_check:  # normal order plus the back; the "Layer order" choice is not used for this check
+        direction = "both"
     setup_paths()
     info = cpu_info()
     threads = threads or auto_threads(info)
@@ -436,11 +519,22 @@ def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0,
     pngs = []
     for tif in tifs:
         if tif.exists():
+            if reverse_check and tif is not tifs[0]:
+                continue  # the back is only shown on the front's scale (below), never stretched on its own
             png = tif.with_suffix(".png")
             preview_png(tif, png)
             pngs.append(png)
+    back = None
+    if reverse_check and all(t.exists() for t in tifs):
+        try:
+            png = out_prefix.with_name(out_prefix.name + "_back_check.png")
+            st = back_check_png(tifs[0], tifs[1], png)
+            back = {"image": str(png), "stats": st, "text": back_check_sentence(st)}
+        except Exception as e:  # never fail a finished read over the check
+            print(f"(could not make the back-of-the-sheet check: {e})", flush=True)
     scan = scan_crop_png(volume, roi, out_prefix.with_name(out_prefix.name + "_scan_layer.png"), tifs[0]) if pngs else None
     emit(stage="done", msg=f"Done in {secs/60:.1f} minutes", seconds=secs, images=[str(p) for p in pngs],
+         back_check=back,
          model=model, model_label=model_info(model)["label"],
          scan=str(scan) if scan else None,
          tifs=[str(t) for t in tifs if t.exists()])
@@ -485,6 +579,8 @@ def main(argv=None) -> int:
     r.add_argument("--overlap", type=float, default=0.5)
     r.add_argument("--loader-threads", type=int, default=4)
     r.add_argument("--checkpoint")
+    r.add_argument("--reverse-check", action="store_true",
+                   help="also read the back of the sheet (reversed layers) and save front | back on the front's scale")
     r.add_argument("--model", choices=tuple(MODELS), default=DEFAULT_MODEL,
                    help="which ink model to use (downloaded on demand; default reader-v3)")
     p = sub.add_parser("preview")
@@ -498,7 +594,7 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "run":
             run(a.volume, Path(a.out), a.roi, a.direction, a.threads, a.batch_size, a.overlap,
-                a.loader_threads, Path(a.checkpoint) if a.checkpoint else None, a.model)
+                a.loader_threads, Path(a.checkpoint) if a.checkpoint else None, a.model, a.reverse_check)
         elif a.cmd == "preview":
             setup_paths()
             meta = segment_preview(a.volume, Path(a.out))

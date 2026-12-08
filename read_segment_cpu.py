@@ -86,6 +86,73 @@ def preview_png(tif: Path, png: Path) -> None:
     Image.fromarray((np.clip((a - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype("uint8")).save(png)
 
 
+# "Back of the sheet" check. Idea from Manaf (github.com/Manaf-ship-it/vesuvius-lowram-unwrap, MIT): read the same layers
+# in the opposite order (as if looking at the back of the papyrus) and show that next to the front on the FRONT's
+# brightness scale. If the front shows strokes and the back only soft blobs, the strokes are a little more likely to be
+# real ink. This is our own small version of his idea, so any mistakes are ours. It is a hint, never proof.
+# The scale: the front's median -> 0, its 99.5th percentile -> 1, and the same mapping for the back (never stretched alone).
+def back_check_stats(fwd, rev) -> dict:
+    import numpy as np
+    fwd = np.asarray(fwd, dtype="float32"); rev = np.asarray(rev, dtype="float32")
+    h, w = min(fwd.shape[0], rev.shape[0]), min(fwd.shape[1], rev.shape[1])
+    fwd, rev = fwd[:h, :w], rev[:h, :w]
+    valid = fwd[fwd > 0]
+    if not valid.size:
+        return {"pixels": 0, "lo": 0.0, "hi": 255.0, "p95": 255.0, "front_above_p95": 0.0, "back_above_p95": 0.0,
+                "front_mean": 0.0, "back_mean": 0.0}
+    lo, hi, p95 = float(np.median(valid)), float(np.percentile(valid, 99.5)), float(np.percentile(valid, 95))
+    mask = fwd > 0
+    scale = lambda a: np.clip((a - lo) / max(hi - lo, 1e-6), 0, 1)
+    return {"pixels": int(mask.sum()), "lo": lo, "hi": hi, "p95": p95,
+            "front_above_p95": float((fwd[mask] > p95).mean()), "back_above_p95": float((rev[mask] > p95).mean()),
+            "front_mean": float(scale(fwd[mask]).mean()), "back_mean": float(scale(rev[mask]).mean())}
+
+
+def back_check_sentence(st: dict) -> str:
+    return (f"Pixels brighter than the front's 95th-percentile level: front {st['front_above_p95']*100:.1f}%, "
+            f"back {st['back_above_p95']*100:.1f}%. Average brightness on the same scale: front {st['front_mean']:.2f}, "
+            f"back {st['back_mean']:.2f}.")
+
+
+def back_check_png(fwd_tif: Path, rev_tif: Path, png: Path) -> dict:
+    """Save front | back side by side, both on the front's scale, with short labels and the numbers."""
+    import numpy as np, tifffile
+    from PIL import Image, ImageDraw, ImageFont
+    fwd = tifffile.imread(str(fwd_tif)).astype("float32"); rev = tifffile.imread(str(rev_tif)).astype("float32")
+    st = back_check_stats(fwd, rev)
+    h, w = min(fwd.shape[0], rev.shape[0]), min(fwd.shape[1], rev.shape[1])
+    lo, hi = st["lo"], st["hi"]
+    to8 = lambda a: (np.clip((a[:h, :w] - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype("uint8")
+    size = int(max(12, min(40, w // 28)))
+    try:
+        font = ImageFont.load_default(size=size)
+    except TypeError:  # old Pillow: fixed small font
+        font = ImageFont.load_default()
+    gap, head = max(6, size // 2), size * 2
+    total_w = w * 2 + gap * 3
+    text = back_check_sentence(st) + " A hint, not proof. Both sides use the front's scale (its median to its 99.5th percentile)."
+    lines, cur = [], ""
+    for word in text.split():  # wrap to the picture's width so nothing is cut off on a small area
+        trial = (cur + " " + word).strip()
+        if cur and (font.getlength(trial) if hasattr(font, 'getlength') else 6 * len(trial)) > total_w - 2 * gap:
+            lines.append(cur); cur = word
+        else:
+            cur = trial
+    lines.append(cur)
+    line_h = int(size * 1.4)
+    canvas = Image.new("L", (total_w, head + h + gap * 2 + line_h * len(lines)), 32)
+    canvas.paste(Image.fromarray(to8(fwd)), (gap, head))
+    canvas.paste(Image.fromarray(to8(rev)), (gap * 2 + w, head))
+    d = ImageDraw.Draw(canvas)
+    d.text((gap, gap), "FRONT (normal order)", fill=255, font=font)
+    d.text((gap * 2 + w, gap), "BACK (reversed), same scale", fill=255, font=font)
+    for i, line in enumerate(lines):
+        d.text((gap, head + h + gap + i * line_h), line, fill=255 if i < 2 else 210, font=font)
+    png.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(png)
+    return st
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("surface_volume", help="surface-volume Zarr: s3://..., https://... or a local path")
@@ -93,6 +160,9 @@ def main() -> int:
     ap.add_argument("--out", default="out/ink", help="output prefix (default out/ink -> out/ink.tif, out/ink.png)")
     ap.add_argument("--direction", choices=("forward", "reverse", "both"), default="forward",
                     help="layer order; try 'both' once per segment and keep the one that shows letters")
+    ap.add_argument("--reverse-check", action="store_true",
+                    help="also read the back of the sheet (same layers, reversed) and save <out>_back_check.png: front | back on the "
+                         "FRONT's brightness scale, plus two plain numbers (about twice as long; a hint, not proof; idea from Manaf)")
     ap.add_argument("--overlap", type=float, default=0.5, help="0.5 = Reader V3 default; 0.25 is ~1.5x faster, slightly blockier")
     ap.add_argument("--threads", type=int, default=0,
                     help="torch CPU threads; 0 = auto (idle cores). More threads than idle cores is MUCH slower")
@@ -108,6 +178,10 @@ def main() -> int:
     ap.add_argument("--villa", default=os.environ.get("VILLA_DIR"), help="path to a villa checkout (adds villa/vesuvius/src to sys.path)")
     a = ap.parse_args()
 
+    if a.reverse_check:
+        if a.direction != "forward":
+            print(f"note: --reverse-check reads the normal order and the back, so --direction {a.direction} is not used", flush=True)
+        a.direction = "both"
     if a.villa:
         sys.path.insert(0, str(Path(a.villa) / "vesuvius" / "src"))
     import torch
@@ -159,9 +233,15 @@ def main() -> int:
     tifs = [out.with_suffix(".tif")] if a.direction != "both" else [out.with_suffix(".tif"), out.with_name(out.name + "_reverse.tif")]
     for tif in tifs:
         if tif.exists():
+            if a.reverse_check and tif is not tifs[0]:
+                continue  # the back is only shown on the front's scale (below), never stretched on its own
             preview_png(tif, tif.with_suffix(".png"))
             print(f"wrote {tif} and {tif.with_suffix('.png')}")
-    print(f"inference took {secs:.0f} s")
+    if a.reverse_check and all(t.exists() for t in tifs):
+        chk = out.with_name(out.name + "_back_check.png")
+        st = back_check_png(tifs[0], tifs[1], chk)
+        print(f"wrote {chk}\n{back_check_sentence(st)}\nA hint, not proof.")
+    print(f"inference took {secs:.0f} s" + (" (front and back)" if a.reverse_check else ""))
     return 0
 
 

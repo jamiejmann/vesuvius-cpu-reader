@@ -5,7 +5,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 os.environ.setdefault("VESUVIUS_READER_HOME", tempfile.mkdtemp())
 os.environ.setdefault("VESUVIUS_READER_OUT", tempfile.mkdtemp())
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root: read_segment_cpu.py (the CLI)
 import reader_core as core  # noqa: E402
+import read_segment_cpu as cli  # noqa: E402
 import vesuvius_reader_app as app  # noqa: E402
 
 META = {"samples": {"PHerc1447": {
@@ -100,6 +102,81 @@ class T(unittest.TestCase):
         only = core._payload_for_inference({"config": {"loss": {"terms": [{"name": "BrierNNPULoss"}]}}})
         self.assertEqual(only["config"]["loss"]["terms"][0]["name"], "LabelSmoothedDCAndBCELoss")
 
+    def test_back_check_uses_the_front_scale(self):
+        import numpy as np
+        rng = np.random.default_rng(1)
+        fwd = rng.integers(60, 200, (40, 50)).astype("uint8")
+        rev = (fwd // 3 + 5).astype("uint8")          # a dim, soft back
+        lo, hi, p95 = core.back_check_scale(fwd.astype("float32"))
+        self.assertAlmostEqual(lo, float(np.median(fwd)), places=3)
+        st = core.back_check_stats(fwd, rev)
+        self.assertEqual((st["lo"], st["hi"], st["p95"]), (lo, hi, p95))   # scale comes from the front only
+        self.assertLess(st["back_above_p95"], 0.001)                       # nothing on the back reaches the front's p95
+        self.assertLessEqual(st["front_above_p95"], 0.06)
+        self.assertLess(st["back_mean"], st["front_mean"])
+        # Stretching the back on its own range would make it look as bright as the front; we never do that.
+        flipped = core.back_check_stats(rev, fwd)                          # swap roles: now the dim map sets the scale
+        self.assertGreater(flipped["back_above_p95"], 0.5)
+        # a back identical to the front gives identical numbers
+        same = core.back_check_stats(fwd, fwd)
+        self.assertEqual(same["front_above_p95"], same["back_above_p95"])
+        self.assertEqual(same["front_mean"], same["back_mean"])
+
+    def test_back_check_ignores_unwritten_area(self):
+        import numpy as np
+        fwd = np.zeros((20, 20), "uint8"); fwd[:, :10] = np.arange(1, 11) * 20
+        rev = np.full((20, 20), 255, "uint8")
+        st = core.back_check_stats(fwd, rev)
+        self.assertEqual(st["pixels"], 200)                                # only where the front wrote something
+        self.assertEqual(core.back_check_stats(np.zeros((4, 4), "uint8"), rev[:4, :4])["pixels"], 0)
+
+    def test_back_check_png_and_cli_agree(self):
+        import numpy as np, tifffile
+        from PIL import Image
+        d = Path(tempfile.mkdtemp())
+        rng = np.random.default_rng(2)
+        fwd = rng.integers(1, 255, (64, 96)).astype("uint8"); rev = rng.integers(0, 120, (64, 96)).astype("uint8")
+        tifffile.imwrite(str(d / "f.tif"), fwd); tifffile.imwrite(str(d / "r.tif"), rev)
+        st = core.back_check_png(d / "f.tif", d / "r.tif", d / "check.png")
+        st2 = cli.back_check_png(d / "f.tif", d / "r.tif", d / "check_cli.png")
+        self.assertEqual(st, st2)
+        self.assertEqual(core.back_check_sentence(st), cli.back_check_sentence(st2))
+        im = Image.open(d / "check.png"); im.load()
+        self.assertGreater(im.size[0], 2 * 96); self.assertGreater(im.size[1], 64)    # two panels plus labels
+        with Image.open(d / "check_cli.png") as im2:
+            self.assertEqual(im2.size, im.size)
+        self.assertIn("front", core.back_check_sentence(st)); self.assertIn("%", core.back_check_sentence(st))
+
+    def test_back_check_text_wraps_on_small_areas(self):
+        import numpy as np, tifffile
+        from PIL import Image
+        d = Path(tempfile.mkdtemp())
+        for w in (40, 400):
+            a = (np.arange(30 * w).reshape(30, w) % 250 + 1).astype("uint8")
+            tifffile.imwrite(str(d / f"f{w}.tif"), a); tifffile.imwrite(str(d / f"r{w}.tif"), a)
+            core.back_check_png(d / f"f{w}.tif", d / f"r{w}.tif", d / f"c{w}.png")
+        small, big = Image.open(d / "c40.png"), Image.open(d / "c400.png")
+        self.assertGreater(small.size[1] - 30, big.size[1] - 30)   # more lines of text when the picture is narrow
+        small.close(); big.close()
+
+    def test_back_check_off_by_default(self):
+        seen = []
+        orig = app.JOB.start
+        app.JOB.start = lambda args, name: seen.append(args)
+        try:
+            app.start_run({"volume": "s3://b/x.zarr", "label": "w058"})
+            app.start_run({"volume": "s3://b/x.zarr", "label": "w058", "reverse_check": True})
+        finally:
+            app.JOB.start = orig
+        self.assertNotIn("--reverse-check", seen[0])
+        self.assertIn("--reverse-check", seen[1])
+        import inspect
+        self.assertFalse(inspect.signature(core.run).parameters["reverse_check"].default)  # off unless asked
+
+    def test_cli_has_reverse_check_flag(self):
+        import subprocess
+        out = subprocess.run([sys.executable, str(Path(cli.__file__)), "--help"], capture_output=True, text=True).stdout
+        self.assertIn("--reverse-check", out)
 
 
 if __name__ == "__main__":
