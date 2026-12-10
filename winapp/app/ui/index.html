@@ -90,6 +90,8 @@
       </select>
     </div>
     <div class="row"><label><input type="checkbox" id="backCheck"> Also read the back of the sheet (check)</label></div>
+    <div class="row" id="fastBackRow" style="display:none; margin-left:22px"><label><input type="checkbox" id="fastBack"> Quicker back reading (saves time)</label></div>
+    <p class="muted" id="fastBackNote" style="display:none; margin-left:22px">Only the back is read more quickly: one plain pass with bigger steps between patches. The front is read exactly as before. The back can look a little blockier, and it is still a hint, not proof. Manaf suggested this quicker way.</p>
     <p class="muted" id="backNote" style="display:none">Optional. Reads the same layers in reverse order, as if looking from the back of the papyrus, and shows it next to the front on the <b>same brightness scale</b>, with two plain numbers. If the front shows strokes and the back only soft blobs, the strokes are a little more likely to be real ink. It is a hint, not proof, and it takes about twice as long. The idea comes from Manaf's <a href="https://github.com/Manaf-ship-it/vesuvius-lowram-unwrap" target="_blank" rel="noopener">vesuvius-lowram-unwrap</a>; thank you, Manaf. The layer order above is not used while this is ticked.</p>
     <p class="muted" id="estimate">Pick a segment first.</p>
     <div class="row"><button id="go" class="primary" disabled>Read the ink</button><button id="stop" disabled>Stop</button></div>
@@ -226,16 +228,17 @@ function updateEstimate() {
   // Tiles (384 px for Reader V3, 256 px for Argus V3) every half tile; blank areas are skipped, so this is an upper bound.
   const tile = curModel().tile || 384, step = tile / 2, rel = (tile / 384) ** 2;
   const patches = Math.ceil((h + step) / step) * Math.ceil((w + step) / step);
-  const mult = ($('dir').value === 'both' || $('backCheck').checked) ? 2 : 1;
+  const mult = ($('dir').value === 'both' || $('backCheck').checked) ? (($('backCheck').checked && $('fastBack').checked) ? 1.3 : 2) : 1;
   $('estimate').textContent = `Up to about ${patches} patches — roughly ${fmtTime(patches * secPerPatch * rel * mult)} or less on this computer (blank areas are skipped).`;
 }
 $('dir').onchange = updateEstimate;
-$('backCheck').onchange = () => { $('backNote').style.display = $('backCheck').checked ? '' : 'none'; $('dir').disabled = $('backCheck').checked; updateEstimate(); };
+$('backCheck').onchange = () => { const on = $('backCheck').checked; $('backNote').style.display = on ? '' : 'none'; $('fastBackRow').style.display = on ? '' : 'none'; $('fastBackNote').style.display = on ? '' : 'none'; $('dir').disabled = on; updateEstimate(); };
+$('fastBack').onchange = updateEstimate;
 
 // --- run / progress
 $('go').onclick = async () => {
   try {
-    await api('/api/run', {volume: current.url, roi, direction: $('dir').value, reverse_check: $('backCheck').checked, model: $('model').value, label: current.name ? `${current.scroll}_${current.name}` : ''});
+    await api('/api/run', {volume: current.url, roi, direction: $('dir').value, reverse_check: $('backCheck').checked, fast_back_check: $('backCheck').checked && $('fastBack').checked, model: $('model').value, label: current.name ? `${current.scroll}_${current.name}` : ''});
     $('go').disabled = true; $('stop').disabled = false; $('results').innerHTML = '<p class="muted">Working...</p>';
     poll();
   } catch (e) { $('status').innerHTML = `<span class="err">${e.message}</span>`; }
@@ -358,7 +361,7 @@ async function showResults(images, scanPath, modelLabel, backCheck) {
     im.src = `/file?path=${encodeURIComponent(backCheck.image)}&t=${t}`; im.style.width = '100%';
     f.appendChild(im);
     const cap = document.createElement('figcaption');
-    cap.textContent = `Back of the sheet (check): front on the left, back on the right, both on the front's brightness scale. ${backCheck.text} A hint, not proof. Saved as ${backCheck.image}`;
+    cap.textContent = `Back of the sheet (check): front on the left, back on the right, both on the front's brightness scale. ${backCheck.text} A hint, not proof.${backCheck.fast_back ? ' The back was read with the quicker back reading.' : ''} Saved as ${backCheck.image}`;
     f.appendChild(cap); R.appendChild(f);
   }
   // Side by side with the team's published map, if there is one (cropped to the same area).

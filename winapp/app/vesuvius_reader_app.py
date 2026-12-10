@@ -261,6 +261,8 @@ def start_run(body: dict) -> dict:
         args += ["--model", model]
     if body.get("reverse_check"):  # optional, off by default
         args += ["--reverse-check"]
+    if body.get("fast_back_check"):  # optional quicker back reading (separate choice, off by default)
+        args += ["--fast-back-check"]
     JOB.start(args, label)
     return {"ok": True, "out": str(out.parent)}
 

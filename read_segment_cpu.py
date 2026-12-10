@@ -114,7 +114,7 @@ def back_check_sentence(st: dict) -> str:
             f"back {st['back_mean']:.2f}.")
 
 
-def back_check_png(fwd_tif: Path, rev_tif: Path, png: Path) -> dict:
+def back_check_png(fwd_tif: Path, rev_tif: Path, png: Path, fast_back: bool = False) -> dict:
     """Save front | back side by side, both on the front's scale, with short labels and the numbers."""
     import numpy as np, tifffile
     from PIL import Image, ImageDraw, ImageFont
@@ -145,12 +145,31 @@ def back_check_png(fwd_tif: Path, rev_tif: Path, png: Path) -> dict:
     canvas.paste(Image.fromarray(to8(rev)), (gap * 2 + w, head))
     d = ImageDraw.Draw(canvas)
     d.text((gap, gap), "FRONT (normal order)", fill=255, font=font)
-    d.text((gap * 2 + w, gap), "BACK (reversed), same scale", fill=255, font=font)
+    d.text((gap * 2 + w, gap), "BACK (reversed, quick pass), same scale" if fast_back else "BACK (reversed), same scale",
+           fill=255, font=font)
     for i, line in enumerate(lines):
         d.text((gap, head + h + gap + i * line_h), line, fill=255 if i < 2 else 210, font=font)
     png.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(png)
     return st
+
+
+def _use_fast_back_pass(infer) -> None:
+    """Quicker back reading (Manaf's follow-up tip): the reversed pass only, one plain pass, bigger steps between patches
+    (no overlap, about a quarter of the patches) and no mirror repeats. The forward pass keeps its settings."""
+    import copy
+    orig = infer.infer_single_zarr
+
+    def infer_single_zarr(*, args, layer_direction="forward", **kw):
+        if layer_direction == "reverse":
+            args = copy.copy(args)
+            args.overlap, args.stride = 0.0, None  # stride = one full tile (villa allows no bigger step)
+            args.blend_mode = "constant"  # tiles no longer overlap, so no blending weights are needed
+            if hasattr(args, "tta_mirror"):
+                args.tta_mirror = False
+        return orig(args=args, layer_direction=layer_direction, **kw)
+
+    infer.infer_single_zarr = infer_single_zarr
 
 
 def main() -> int:
@@ -163,6 +182,9 @@ def main() -> int:
     ap.add_argument("--reverse-check", action="store_true",
                     help="also read the back of the sheet (same layers, reversed) and save <out>_back_check.png: front | back on the "
                          "FRONT's brightness scale, plus two plain numbers (about twice as long; a hint, not proof; idea from Manaf)")
+    ap.add_argument("--fast-back-check", action="store_true",
+                    help="same back-of-the-sheet check, but the back is read with one quicker pass and bigger steps between patches "
+                         "(no overlap), so the check adds less time; the front is unchanged (Manaf's follow-up tip)")
     ap.add_argument("--overlap", type=float, default=0.5, help="0.5 = Reader V3 default; 0.25 is ~1.5x faster, slightly blockier")
     ap.add_argument("--threads", type=int, default=0,
                     help="torch CPU threads; 0 = auto (idle cores). More threads than idle cores is MUCH slower")
@@ -178,6 +200,8 @@ def main() -> int:
     ap.add_argument("--villa", default=os.environ.get("VILLA_DIR"), help="path to a villa checkout (adds villa/vesuvius/src to sys.path)")
     a = ap.parse_args()
 
+    if a.fast_back_check:
+        a.reverse_check = True
     if a.reverse_check:
         if a.direction != "forward":
             print(f"note: --reverse-check reads the normal order and the back, so --direction {a.direction} is not used", flush=True)
@@ -192,6 +216,8 @@ def main() -> int:
     except ImportError:
         sys.exit("vc_reader is missing: `pip install ./vcr_lite` (no compiler) or build villa/vc_reader (see README)")
     from vesuvius.ink_detection.inference import infer
+    if a.fast_back_check:
+        _use_fast_back_pass(infer)
     if a.bf16:
         # villa's flat loop uses `torch.autocast("cuda") if cuda else nullcontext()`; give CPU a bf16 autocast instead.
         infer.nullcontext = lambda: torch.autocast("cpu", dtype=torch.bfloat16)
@@ -239,7 +265,7 @@ def main() -> int:
             print(f"wrote {tif} and {tif.with_suffix('.png')}")
     if a.reverse_check and all(t.exists() for t in tifs):
         chk = out.with_name(out.name + "_back_check.png")
-        st = back_check_png(tifs[0], tifs[1], chk)
+        st = back_check_png(tifs[0], tifs[1], chk, fast_back=a.fast_back_check)
         print(f"wrote {chk}\n{back_check_sentence(st)}\nA hint, not proof.")
     print(f"inference took {secs:.0f} s" + (" (front and back)" if a.reverse_check else ""))
     return 0

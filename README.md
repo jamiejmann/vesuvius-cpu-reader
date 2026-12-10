@@ -106,6 +106,12 @@ a forward-only read took about 25 s and forward plus back about 44 s.
 
 This idea comes from **Manaf**'s MIT-licensed [vesuvius-lowram-unwrap](https://github.com/Manaf-ship-it/vesuvius-lowram-unwrap)
 ("reverse (verso) control shown on the same intensity scale"). This is our own small version of it, so any mistakes in it are ours.
+**Quicker back reading (optional):** `--fast-back-check` does the same check, but reads only the back with one plain pass and
+bigger steps between patches (no overlap between patches, and no mirror repeats). In the Windows app it is a second tick box,
+"Quicker back reading (saves time)", shown under the back-of-the-sheet tick box and off unless you tick it. The front is read
+exactly as before. The back can look a little blockier. Manaf suggested this quicker way as a follow-up to the back-of-the-sheet
+idea; thank you, Manaf.
+
 (`--direction both` is a different, older option: it writes the reversed read on its own scale so you can find which layer order
 suits a segment.)
 

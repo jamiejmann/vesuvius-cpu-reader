@@ -239,6 +239,29 @@ def preview_png(tif: Path, png: Path) -> None:
 # This is our own small version of his idea, so any mistakes in it are ours. It is a hint, never proof.
 # The scale: the front's median (p50) -> 0 and its 99.5th percentile -> 1, and exactly the same mapping for the back.
 # The back is never stretched on its own range (that would make blobs look like ink).
+# Quicker back reading (Manaf's follow-up tip): read the BACK only with one plain pass and bigger steps between patches
+# (no overlap: each patch is one tile wide apart, so about a quarter of the patches), and no mirror repeats (villa's
+# optional --tta-mirror, which this app never turns on). The front is read exactly as before.
+def use_fast_back_pass(infer) -> None:
+    """Make villa's reversed pass (the back of the sheet) a single quick pass with no overlap. The forward pass is untouched."""
+    import copy
+    orig = infer.infer_single_zarr
+    if getattr(orig, "_fast_back", False):
+        return
+
+    def infer_single_zarr(*, args, layer_direction="forward", **kw):
+        if layer_direction == "reverse":
+            args = copy.copy(args)  # the forward pass keeps its own settings
+            args.overlap, args.stride = 0.0, None  # stride = one full tile (villa allows no bigger step)
+            args.blend_mode = "constant"  # tiles no longer overlap, so no blending weights are needed
+            if hasattr(args, "tta_mirror"):
+                args.tta_mirror = False
+        return orig(args=args, layer_direction=layer_direction, **kw)
+
+    infer_single_zarr._fast_back = True
+    infer.infer_single_zarr = infer_single_zarr
+
+
 def back_check_scale(fwd):
     """(lo, hi, p95) from the front map's written pixels (value > 0), as in the usual preview."""
     import numpy as np
@@ -273,7 +296,7 @@ def back_check_sentence(st: dict) -> str:
             f"back {st['back_mean']:.2f}.")
 
 
-def back_check_png(fwd_tif: Path, rev_tif: Path, png: Path) -> dict:
+def back_check_png(fwd_tif: Path, rev_tif: Path, png: Path, fast_back: bool = False) -> dict:
     """Write front | back side by side, both on the front's scale, with short labels and the numbers. Returns the stats."""
     import numpy as np, tifffile
     from PIL import Image, ImageDraw, ImageFont
@@ -304,7 +327,8 @@ def back_check_png(fwd_tif: Path, rev_tif: Path, png: Path) -> dict:
     canvas.paste(Image.fromarray(to8(rev)), (gap * 2 + w, head))
     d = ImageDraw.Draw(canvas)
     d.text((gap, gap), "FRONT (normal order)", fill=255, font=font)
-    d.text((gap * 2 + w, gap), "BACK (reversed), same scale", fill=255, font=font)
+    d.text((gap * 2 + w, gap), "BACK (reversed, quick pass), same scale" if fast_back else "BACK (reversed), same scale",
+           fill=255, font=font)
     for i, line in enumerate(lines):
         d.text((gap, head + h + gap + i * line_h), line, fill=255 if i < 2 else 210, font=font)
     png.parent.mkdir(parents=True, exist_ok=True)
@@ -459,7 +483,9 @@ def _use_model_tile(infer, model: str, ckpt: Path) -> None:
 
 def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0, batch=0,
         overlap=0.5, loader_threads=4, checkpoint: Path | None = None, model: str = DEFAULT_MODEL,
-        reverse_check: bool = False) -> list[Path]:
+        reverse_check: bool = False, fast_back: bool = False) -> list[Path]:
+    if fast_back:
+        reverse_check = True  # the quick back reading is a kind of back check
     if reverse_check:  # normal order plus the back; the "Layer order" choice is not used for this check
         direction = "both"
     setup_paths()
@@ -477,6 +503,8 @@ def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0,
     ckpt = fetch_checkpoint(checkpoint, model)
     _allow_scribblepu_checkpoints(infer)
     _use_model_tile(infer, model, ckpt)
+    if fast_back:
+        use_fast_back_pass(infer)
     out_prefix.parent.mkdir(parents=True, exist_ok=True)
 
     phases = ["forward", "reverse"] if direction == "both" else [direction]
@@ -528,8 +556,8 @@ def run(volume: str, out_prefix: Path, roi=None, direction="forward", threads=0,
     if reverse_check and all(t.exists() for t in tifs):
         try:
             png = out_prefix.with_name(out_prefix.name + "_back_check.png")
-            st = back_check_png(tifs[0], tifs[1], png)
-            back = {"image": str(png), "stats": st, "text": back_check_sentence(st)}
+            st = back_check_png(tifs[0], tifs[1], png, fast_back=fast_back)
+            back = {"image": str(png), "stats": st, "text": back_check_sentence(st), "fast_back": bool(fast_back)}
         except Exception as e:  # never fail a finished read over the check
             print(f"(could not make the back-of-the-sheet check: {e})", flush=True)
     scan = scan_crop_png(volume, roi, out_prefix.with_name(out_prefix.name + "_scan_layer.png"), tifs[0]) if pngs else None
@@ -581,6 +609,8 @@ def main(argv=None) -> int:
     r.add_argument("--checkpoint")
     r.add_argument("--reverse-check", action="store_true",
                    help="also read the back of the sheet (reversed layers) and save front | back on the front's scale")
+    r.add_argument("--fast-back-check", action="store_true",
+                   help="back-of-the-sheet check with a quicker back reading (one pass, no overlap); turns on --reverse-check")
     r.add_argument("--model", choices=tuple(MODELS), default=DEFAULT_MODEL,
                    help="which ink model to use (downloaded on demand; default reader-v3)")
     p = sub.add_parser("preview")
@@ -594,7 +624,8 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "run":
             run(a.volume, Path(a.out), a.roi, a.direction, a.threads, a.batch_size, a.overlap,
-                a.loader_threads, Path(a.checkpoint) if a.checkpoint else None, a.model, a.reverse_check)
+                a.loader_threads, Path(a.checkpoint) if a.checkpoint else None, a.model,
+                a.reverse_check or a.fast_back_check, a.fast_back_check)
         elif a.cmd == "preview":
             setup_paths()
             meta = segment_preview(a.volume, Path(a.out))

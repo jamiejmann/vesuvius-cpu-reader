@@ -187,6 +187,41 @@ class T(unittest.TestCase):
         out = subprocess.run([sys.executable, str(Path(cli.__file__)), "--help"], capture_output=True, text=True).stdout
         self.assertIn("--reverse-check", out)
 
+    def test_fast_back_check_only_changes_the_back_pass(self):
+        import argparse, types
+        calls = []
+        def orig(*, args, layer_direction="forward", **kw):
+            calls.append((layer_direction, args.overlap, args.stride, args.blend_mode, getattr(args, "tta_mirror", None)))
+        fake = types.SimpleNamespace(infer_single_zarr=orig)
+        core.use_fast_back_pass(fake)
+        shared = argparse.Namespace(overlap=0.5, stride=None, blend_mode="hann", tta_mirror=False)
+        fake.infer_single_zarr(args=shared, layer_direction="forward")
+        fake.infer_single_zarr(args=shared, layer_direction="reverse")
+        self.assertEqual(calls[0], ("forward", 0.5, None, "hann", False))      # front unchanged
+        self.assertEqual(calls[1], ("reverse", 0.0, None, "constant", False))  # back: one pass, no overlap
+        self.assertEqual((shared.overlap, shared.blend_mode), (0.5, "hann"))   # caller's settings not touched
+
+    def test_fast_back_check_is_a_separate_option_off_by_default(self):
+        seen = []
+        orig = app.JOB.start
+        app.JOB.start = lambda args, name: seen.append(args)
+        try:
+            app.start_run({"volume": "s3://b/x.zarr", "label": "w058", "reverse_check": True})
+            app.start_run({"volume": "s3://b/x.zarr", "label": "w058", "reverse_check": True, "fast_back_check": True})
+        finally:
+            app.JOB.start = orig
+        self.assertNotIn("--fast-back-check", seen[0])   # the usual back check stays as it was
+        self.assertIn("--fast-back-check", seen[1])
+        import inspect
+        self.assertFalse(inspect.signature(core.run).parameters["fast_back"].default)
+
+    def test_cli_has_fast_back_check_flag(self):
+        import subprocess
+        for script in (Path(cli.__file__), Path(core.__file__)):
+            extra = ["run"] if script.name == "reader_core.py" else []  # reader_core keeps its flags under "run"
+            out = subprocess.run([sys.executable, str(script), *extra, "--help"], capture_output=True, text=True).stdout
+            self.assertIn("--fast-back-check", out)
+
 
 if __name__ == "__main__":
     unittest.main()
